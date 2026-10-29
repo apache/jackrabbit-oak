@@ -209,6 +209,19 @@ public class SegmentCacheTest {
                 reloadedSegment1, id1.getSegment());
     }
 
+    @Test
+    public void onlyAutomaticRemovalsCountAsEvictions() throws ReflectiveOperationException {
+        AbstractCacheStats stats = cache.getCacheStats();
+        invokeOnRemove(cache, id1, segment1, EvictionCause.REPLACED);
+        invokeOnRemove(cache, id2, segment2, EvictionCause.EXPLICIT);
+        assertEquals(0, stats.getEvictionCount());
+
+        invokeOnRemove(cache, id1, segment1, EvictionCause.SIZE);
+        invokeOnRemove(cache, id2, segment2, EvictionCause.EXPIRED);
+        invokeOnRemove(cache, id3, segment3, EvictionCause.COLLECTED);
+        assertEquals(3, stats.getEvictionCount());
+    }
+
     private static void invokeOnRemove(SegmentCache cache, SegmentId key, Segment value, EvictionCause cause)
             throws ReflectiveOperationException {
         Method onRemove = cache.getClass()
@@ -374,7 +387,7 @@ public class SegmentCacheTest {
         assertEquals(0, stats.getEvictionCount());
 
         cache.clear();
-        awaitEviction(stats, 1);
+        awaitEviction(stats, 0); // explicit removals are not evictions
         assertEquals(0, stats.getElementCount());
         assertEquals(1, stats.getLoadCount());
         assertEquals(0, stats.estimateCurrentWeight());
