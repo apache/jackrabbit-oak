@@ -23,10 +23,10 @@ import co.elastic.clients.elasticsearch.core.search.Hit;
 import co.elastic.clients.elasticsearch.core.search.SourceConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.plugins.index.elastic.ElasticConnection;
 import org.apache.jackrabbit.oak.plugins.index.elastic.ElasticIndexDefinition;
 import org.apache.jackrabbit.oak.plugins.index.elastic.query.ElasticRequestHandler;
-import org.apache.jackrabbit.oak.plugins.index.elastic.query.ElasticResponseHandler;
 import org.apache.jackrabbit.oak.plugins.index.elastic.util.ElasticIndexUtils;
 import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
 import org.apache.jackrabbit.oak.plugins.index.search.spi.query.FulltextIndex;
@@ -37,12 +37,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -53,10 +53,9 @@ class ElasticSecureFacetAsyncProvider implements ElasticFacetProvider {
 
     private static final Logger LOG = LoggerFactory.getLogger(ElasticSecureFacetAsyncProvider.class);
 
-    private final ElasticResponseHandler elasticResponseHandler;
     private final long resultSizeLimit;
     private final Predicate<String> isAccessible;
-    private final Set<String> facetFields;
+    private final Map<String, String> facetFieldToProperty;
     private final long facetsEvaluationTimeoutMs;
     private Map<String, List<FulltextIndex.Facet>> facets;
     private final SearchRequest searchRequest;
@@ -67,20 +66,18 @@ class ElasticSecureFacetAsyncProvider implements ElasticFacetProvider {
     private final long queryStartTimeNanos;
 
     ElasticSecureFacetAsyncProvider(ElasticConnection connection, ElasticIndexDefinition indexDefinition,
-                                         ElasticRequestHandler elasticRequestHandler, ElasticResponseHandler elasticResponseHandler,
+                                         ElasticRequestHandler elasticRequestHandler,
                                          Predicate<String> isAccessible, long facetsEvaluationTimeoutMs) {
 
-        this.elasticResponseHandler = elasticResponseHandler;
         this.resultSizeLimit = elasticRequestHandler.getResultSizeLimit();
         this.isAccessible = isAccessible;
-        this.facetFields = elasticRequestHandler.facetFields().
-                map(ElasticIndexUtils::fieldName).
-                collect(Collectors.toUnmodifiableSet());
+        this.facetFieldToProperty = elasticRequestHandler.facetFields()
+                .collect(Collectors.toUnmodifiableMap(ElasticIndexUtils::fieldName, Function.identity(), (a, b) -> a));
         this.facetsEvaluationTimeoutMs = facetsEvaluationTimeoutMs;
 
         // Base search request template (without search_after initially)
         this.searchRequest = SearchRequest.of(srb -> srb.index(indexDefinition.getIndexAlias())
-                .source(SourceConfig.of(scf -> scf.filter(ff -> ff.includes(FieldNames.PATH).includes(new ArrayList<>(facetFields)))))
+                .source(SourceConfig.of(scf -> scf.filter(ff -> ff.includes(FieldNames.PATH).includes(new ArrayList<>(facetFieldToProperty.keySet())))))
                 .query(Query.of(qb -> qb.bool(elasticRequestHandler.baseQueryBuilder().build())))
                 .size(indexDefinition.secureFacetsDocsSize) // batch size for each search_after iteration
                 .sort(s -> s.field(fs -> fs.field(FieldNames.PATH)))
@@ -173,14 +170,14 @@ class ElasticSecureFacetAsyncProvider implements ElasticFacetProvider {
             if (document == null) continue;
 
             // Apply accessibility check
-            String path = elasticResponseHandler.getPath(hit);
+            String path = document.get(FieldNames.PATH).asText();
             if (!isAccessible.test(path)) continue;
 
             // Extract facet field values
-            for (String facetField : facetFields) {
-                JsonNode fieldValue = document.get(facetField);
-                if (fieldValue != null && !fieldValue.isNull()) {
-                    pageFacets.compute(facetField, (key, valueMap) -> {
+            for (Map.Entry<String, String> facetField : facetFieldToProperty.entrySet()) {
+                JsonNode fieldValue = document.get(facetField.getKey());
+                if (ElasticIndexUtils.isAccessiblePath(fieldValue, PathUtils.concat(path, facetField.getValue()), isAccessible)) {
+                    pageFacets.compute(facetField.getKey(), (key, valueMap) -> {
                         if (valueMap == null) {
                             valueMap = new HashMap<>();
                         }

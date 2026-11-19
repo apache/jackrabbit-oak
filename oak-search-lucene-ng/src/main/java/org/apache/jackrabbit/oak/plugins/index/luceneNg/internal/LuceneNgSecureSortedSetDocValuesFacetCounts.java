@@ -103,7 +103,9 @@ public class LuceneNgSecureSortedSetDocValuesFacetCounts extends SortedSetDocVal
         if (pathField == null) {
             return false;
         }
-        return filter.isAccessible(pathField.stringValue() + "/" + dim);
+        String nodePath = pathField.stringValue();
+        String itemPath = FieldNames.NODE_NAME.equals(dim) ? nodePath : nodePath + "/" + dim;
+        return filter.isAccessible(itemPath);
     }
 
     static class InaccessibleFacetCountManager {

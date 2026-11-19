@@ -177,7 +177,9 @@ class StatisticalSortedSetDocValuesFacetCounts extends SortedSetDocValuesFacetCo
             int docId = sampleIterator.next();
             Document doc = reader.document(docId);
 
-            if (filter.isAccessible(doc.getField(FieldNames.PATH).stringValue() + "/" + dim)) {
+            String docPath = doc.getField(FieldNames.PATH).stringValue();
+            String testPath = FieldNames.NODE_NAME.equals(dim) ? docPath : docPath + "/" + dim;
+            if (filter.isAccessible(testPath)) {
                 count++;
             }
         }

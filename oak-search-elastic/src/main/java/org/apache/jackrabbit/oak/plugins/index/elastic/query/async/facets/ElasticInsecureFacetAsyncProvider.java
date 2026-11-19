@@ -56,6 +56,9 @@ class ElasticInsecureFacetAsyncProvider implements ElasticFacetProvider, Elastic
         LOG.trace("Reading facets for {} from aggregations {}", columnName, aggregations);
         if (aggregations != null) {
             Aggregate aggregate = aggregations.get(FulltextIndex.parseFacetField(columnName));
+            if (aggregate == null) {
+                return null;
+            }
             return aggregate.sterms().buckets().array().stream()
                     .map(term -> new FulltextIndex.Facet(term.key().stringValue(), (int) term.docCount()))
                     .collect(Collectors.toList());

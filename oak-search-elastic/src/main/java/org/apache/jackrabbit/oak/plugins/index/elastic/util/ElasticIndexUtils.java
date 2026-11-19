@@ -16,7 +16,11 @@
  */
 package org.apache.jackrabbit.oak.plugins.index.elastic.util;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.commons.StringUtils;
+import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
+import org.apache.jackrabbit.oak.spi.state.NodeStateUtils;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +31,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 public class ElasticIndexUtils {
 
@@ -175,6 +180,38 @@ public class ElasticIndexUtils {
             wrap.putFloat(values.get(i));
         }
         return bytes;
+    }
+
+    /**
+     * Checks if an item path is accessible.
+     *
+     * @param path the item path (node or property)
+     * @param isAccessible the predicate checking access
+     * @return true if the path is accessible, false otherwise
+     */
+    public static boolean isAccessiblePath(String path, Predicate<String> isAccessible) {
+        if (path == null) {
+            return false;
+        }
+        String name = PathUtils.getName(path);
+        if (FieldNames.NODE_NAME.equals(name)) {
+            path = PathUtils.getParentPath(path);
+        } else if (NodeStateUtils.isHiddenPath(name)) {
+            return false;
+        }
+        return isAccessible != null && isAccessible.test(path);
+    }
+
+    /**
+     * Checks if a facet field value exists and its property path is accessible.
+     *
+     * @param value the JSON value of the facet field
+     * @param path the item path (node or property)
+     * @param isAccessible the predicate checking access
+     * @return true if the value is non-null and the path is accessible, false otherwise
+     */
+    public static boolean isAccessiblePath(JsonNode value, String path, Predicate<String> isAccessible) {
+        return value != null && !value.isNull() && isAccessiblePath(path, isAccessible);
     }
 
 }

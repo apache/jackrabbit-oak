@@ -76,6 +76,7 @@ import org.apache.jackrabbit.oak.spi.query.fulltext.FullTextVisitor;
 import org.apache.jackrabbit.oak.spi.query.fulltext.VectorQuery;
 import org.apache.jackrabbit.oak.spi.query.fulltext.VectorQueryConfig;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
+import org.apache.jackrabbit.oak.spi.state.NodeStateUtils;
 import org.apache.lucene.search.WildcardQuery;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -421,10 +422,11 @@ public class ElasticRequestHandler {
         return propertyRestrictionQuery != null && propertyRestrictionQuery.startsWith(SUGGEST_PREFIX);
     }
 
+    // responseHandler is no longer used, but this package is exported: removing it would break the OSGi baseline
     public ElasticFacetProvider getAsyncFacetProvider(ElasticConnection connection, ElasticResponseHandler responseHandler) {
         return requiresFacets()
                 ? ElasticFacetProvider.getProvider(planResult.indexDefinition.getSecureFacetConfiguration(), connection,
-                elasticIndexDefinition, this, responseHandler, filter::isAccessible, facetsEvaluationTimeoutMs)
+                elasticIndexDefinition, this, filter::isAccessible, facetsEvaluationTimeoutMs)
                 : null;
     }
 
@@ -442,7 +444,11 @@ public class ElasticRequestHandler {
 
     public Stream<String> facetFields() {
         return filter.getPropertyRestrictions().stream().filter(pr -> QueryConstants.REP_FACET.equals(pr.propertyName))
-                .map(pr -> FulltextIndex.parseFacetField(pr.first.getValue(Type.STRING)));
+                .map(pr -> FulltextIndex.parseFacetField(pr.first.getValue(Type.STRING)))
+                // hidden (e.g. :fulltext) and function fields are not JCR properties but values derived from them, so they can't be permission-checked.
+                // The node name is the exception: it is covered by the node check
+                .filter(name -> FieldNames.NODE_NAME.equals(name)
+                        || (!NodeStateUtils.isHiddenPath(name) && !name.startsWith(QueryConstants.FUNCTION_RESTRICTION_PREFIX)));
     }
 
     /*

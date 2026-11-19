@@ -138,8 +138,10 @@ class SecureSortedSetDocValuesFacetCounts extends SortedSetDocValuesFacetCounts 
         private void filterFacet(int docId) throws IOException {
             Document document = reader.document(docId);
 
+            String docPath = document.getField(FieldNames.PATH).stringValue();
+            String testPath = FieldNames.NODE_NAME.equals(dimension) ? docPath : docPath + "/" + dimension;
             // filter using doc values (avoiding requiring stored values)
-            if (!filter.isAccessible(document.getField(FieldNames.PATH).stringValue() + "/" + dimension)) {
+            if (!filter.isAccessible(testPath)) {
 
                 SortedSetDocValues docValues = state.getDocValues();
                 docValues.setDocument(docId);
