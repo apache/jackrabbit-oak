@@ -40,6 +40,12 @@ Sidegrade ignores `--early-shutdown`, `--fail-on-error`, `--skip-init`, and
 from existing sidegrade commands; they only applied to Jackrabbit Classic
 migration.
 
+**Logging note:** Sidegrade progress is now logged under
+`org.apache.jackrabbit.oak.upgrade.RepositorySidegrade`. If your logging
+configuration names `org.apache.jackrabbit.oak.upgrade.RepositoryUpgrade`
+explicitly for sidegrade progress, update it to use the new logger name.
+Default logging and package-level settings are unchanged.
+
 The `source` and `destination` are the node store paths/URIs. Following node stores are supported:
 
 * Segment Tar - use a path to the Oak `repository` directory,

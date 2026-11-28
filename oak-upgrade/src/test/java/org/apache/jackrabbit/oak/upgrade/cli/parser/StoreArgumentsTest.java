@@ -302,7 +302,7 @@ public class StoreArgumentsTest {
         Assert.assertTrue(error.getMessage(), error.getMessage().contains("segmentstore"));
     }
 
-    private static MigrationCliArguments parse(String... args) throws CliArgumentException {
+    private static MigrationCliArguments parse(String... args) {
         return new MigrationCliArguments(OptionParserFactory.create().parse(args));
     }
 }

@@ -27,9 +27,7 @@ public final class MigrationCliArguments {
 
     private final List<String> arguments;
 
-    // Keep the checked exception so existing callers can still catch it.
-    @SuppressWarnings("java:S1130")
-    public MigrationCliArguments(OptionSet options) throws CliArgumentException {
+    public MigrationCliArguments(OptionSet options) {
         this.options = options;
         this.arguments = getNonOptionArguments();
     }

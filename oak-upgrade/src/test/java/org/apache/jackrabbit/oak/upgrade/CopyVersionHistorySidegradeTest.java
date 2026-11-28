@@ -107,13 +107,13 @@ public class CopyVersionHistorySidegradeTest {
     }
 
     @Test
-    public void logsHookProgressUnderHistoricalCategory() throws RepositoryException, IOException {
-        LogCustomizer logs = LogCustomizer.forLogger("org.apache.jackrabbit.oak.upgrade.RepositoryUpgrade")
+    public void logsHookProgressUnderSidegradeCategory() throws RepositoryException, IOException {
+        LogCustomizer logs = LogCustomizer.forLogger(RepositorySidegrade.class)
                 .enable(Level.INFO).contains("Processing commit via").create();
         logs.starting();
         try {
             new RepositorySidegrade(sourceNodeStore, new MemoryNodeStore()).copy();
-            assertFalse("Expected sidegrade progress from the historical migration logger", logs.getLogs().isEmpty());
+            assertFalse("Expected hook progress from the sidegrade logger", logs.getLogs().isEmpty());
         } finally {
             logs.finished();
         }
