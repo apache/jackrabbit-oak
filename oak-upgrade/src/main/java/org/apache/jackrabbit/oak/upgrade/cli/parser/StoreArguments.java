@@ -105,8 +105,9 @@ public class StoreArguments {
     }
 
     /**
-     * Check local paths before opening either store. An Oak journal takes precedence
-     * over leftover Classic files, but a new destination does not need a journal.
+     * Check local paths before opening either store. A destination with Classic
+     * markers needs a non-empty Oak journal so an empty placeholder cannot
+     * trigger initialization of a new Oak store there.
      */
     private static void validateDescriptors(StoreDescriptor src, StoreDescriptor dst) throws CliArgumentException {
         if (src.getType() == dst.getType() && src.path.equals(dst.path)) {
@@ -123,8 +124,10 @@ public class StoreArguments {
             validateLocalSource(source);
         }
         if (destination != null && hasClassicMarkers(destination)) {
-            if (!hasOakSegmentStore(destination)) {
+            File journal = segmentJournal(destination);
+            if (!journal.isFile() || journal.length() == 0) {
                 throw new CliArgumentException("Jackrabbit Classic destinations are not supported. "
+                        + "Choose a new Oak destination or an existing Oak store with a non-empty segmentstore/journal.log. "
                         + CLASSIC_MIGRATION_GUIDANCE, 1);
             }
             warnAboutMixedHome("destination");
@@ -132,7 +135,7 @@ public class StoreArguments {
     }
 
     private static void validateLocalSource(File source) throws CliArgumentException {
-        if (hasOakSegmentStore(source)) {
+        if (segmentJournal(source).isFile()) {
             if (hasClassicMarkers(source)) {
                 warnAboutMixedHome("source");
             }
@@ -152,8 +155,8 @@ public class StoreArguments {
                 role, CLASSIC_MIGRATION_GUIDANCE);
     }
 
-    private static boolean hasOakSegmentStore(File home) {
-        return new File(home, "segmentstore/journal.log").isFile();
+    private static File segmentJournal(File home) {
+        return new File(home, "segmentstore/journal.log");
     }
 
     private static boolean hasClassicMarkers(File home) {

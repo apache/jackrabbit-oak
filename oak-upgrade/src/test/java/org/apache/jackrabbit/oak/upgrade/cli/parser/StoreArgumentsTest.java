@@ -189,6 +189,23 @@ public class StoreArgumentsTest {
         Assert.assertFalse(new File(classicWithWorkspaces, "segmentstore").exists());
     }
 
+    /** A zero-byte journal must not turn a Classic home into a writable Oak destination. */
+    @Test
+    public void testClassicDestinationWithEmptyJournalIsNotModified() throws Exception {
+        NodeStoreContainer source = new SegmentTarNodeStoreContainer(tmp.newFolder("oak-source"));
+        populateOakSource(source);
+        File home = tmp.newFolder("classic-destination");
+        Files.createDirectory(home.toPath().resolve("workspaces"));
+        File segmentStore = tmp.newFolder("classic-destination", "segmentstore");
+        File journal = new File(segmentStore, "journal.log");
+        Files.createFile(journal.toPath());
+
+        assertClassicDestinationRejected(source.getDescription(), home.getPath());
+        assertClassicDestinationRejected(source.getDescription(), StoreArguments.SEGMENT_OLD_PREFIX + home.getPath());
+        Assert.assertArrayEquals(new String[]{"journal.log"}, segmentStore.list());
+        Assert.assertEquals(0, Files.size(journal.toPath()));
+    }
+
     @Test
     public void testThreeArgumentSyntaxIsRejectedWithoutCreatingDestination() throws Exception {
         File home = tmp.newFolder("classic");

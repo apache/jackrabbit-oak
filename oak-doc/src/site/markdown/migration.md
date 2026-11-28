@@ -19,7 +19,7 @@
 
 Use `oak-upgrade` to copy content between Oak repositories. To move binaries gradually between blob stores without taking the repository offline for an extended period, use `SplitBlobStore`.
 
-For Jackrabbit Classic (Jackrabbit 2.x) migration, see the [historical upgrade instructions](#upgrade).
+For Jackrabbit Classic (Jackrabbit 2.x) migration, see the [historical upgrade instructions](#Upgrade).
 
 ## Offline migration using oak-upgrade
 
@@ -61,8 +61,9 @@ Following parameters should be used for the JDBC node store:
 Local Segment Tar and old Oak Segment sources must contain `segmentstore/journal.log`.
 If a local source or destination contains both that journal and Classic markers
 (`repository.xml` or `workspaces/`), sidegrade warns and uses only the Oak segment
-store. If an earlier Classic migration was interrupted, verify that the Oak store
-is complete before relying on a sidegrade.
+store. A destination with Classic markers is rejected if its Oak journal is
+missing or empty. If an earlier Classic migration was interrupted, verify that
+the Oak store is complete before relying on a sidegrade.
 
 Custom sidegrade commit hooks that relied on `jackrabbit-core` or `jackrabbit-spi`
 must provide those libraries on their classpath; the current executable no longer
