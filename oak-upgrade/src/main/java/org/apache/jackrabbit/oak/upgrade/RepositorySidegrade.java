@@ -94,6 +94,10 @@ public class RepositorySidegrade {
 
     private static final Logger LOG = LoggerFactory.getLogger(RepositorySidegrade.class);
 
+    // Keep progress visible to users who configure the historical migration logger.
+    @SuppressWarnings("java:S1312")
+    private static final Logger PROGRESS_LOG = LoggerFactory.getLogger("org.apache.jackrabbit.oak.upgrade.RepositoryUpgrade");
+
     private static final Set<String> DEFAULT_INCLUDE_PATHS = FilteringNodeState.ALL;
     private static final Set<String> DEFAULT_EXCLUDE_PATHS = FilteringNodeState.NONE;
     private static final Set<String> DEFAULT_MERGE_PATHS = FilteringNodeState.NONE;
@@ -462,7 +466,7 @@ public class RepositorySidegrade {
             public Editor getRootEditor(NodeState before, NodeState after, NodeBuilder builder, CommitInfo info)
                     throws CommitFailedException {
                 Editor rootEditor = new TypeEditorProvider(false).getRootEditor(before, after, builder, info);
-                return ProgressNotificationEditor.wrap(rootEditor, LOG, "Checking node types:");
+                return ProgressNotificationEditor.wrap(rootEditor, PROGRESS_LOG, "Checking node types:");
             }
 
             @Override
@@ -486,7 +490,7 @@ public class RepositorySidegrade {
                     public void indexUpdate() {
                         long t = System.currentTimeMillis();
                         if (t - t0 > 2000) {
-                            LOG.info("Updating indexes  {}", ticker.tick());
+                            PROGRESS_LOG.info("Updating indexes  {}", ticker.tick());
                             t0 = t;
                         }
                     }
@@ -506,9 +510,9 @@ public class RepositorySidegrade {
             NodeState newState = after;
             Stopwatch watch = Stopwatch.createStarted();
             for (CommitHook hook : hooks) {
-                LOG.info("Processing commit via {}", hook);
+                PROGRESS_LOG.info("Processing commit via {}", hook);
                 newState = hook.processCommit(before, newState, info);
-                LOG.info("Commit hook {} processed commit in {}", hook, watch);
+                PROGRESS_LOG.info("Commit hook {} processed commit in {}", hook, watch);
                 watch.reset().start();
             }
             return newState;

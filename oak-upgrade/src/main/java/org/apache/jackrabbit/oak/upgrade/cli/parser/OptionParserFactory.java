@@ -18,6 +18,8 @@ package org.apache.jackrabbit.oak.upgrade.cli.parser;
 
 import static java.util.Arrays.asList;
 
+import java.util.List;
+
 import joptsimple.OptionParser;
 
 public class OptionParserFactory {
@@ -86,6 +88,10 @@ public class OptionParserFactory {
 
     public static final String ADD_SECONDARY_METADATA = "add-secondary-metadata";
 
+    /** Accept these options for compatibility; they have no effect on sidegrade. */
+    public static final List<String> RETIRED_CLASSIC_OPTIONS = List.of(
+            "early-shutdown", "fail-on-error", "skip-init", "skip-name-check");
+
     public static OptionParser create() {
         OptionParser op = new OptionParser();
         addUsageOptions(op);
@@ -94,6 +100,7 @@ public class OptionParserFactory {
         addPathsOptions(op);
         addVersioningOptions(op);
         addMiscOptions(op);
+        RETIRED_CLASSIC_OPTIONS.forEach(op::accepts);
         return op;
     }
 

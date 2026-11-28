@@ -19,7 +19,6 @@ package org.apache.jackrabbit.oak.upgrade.cli;
 import java.io.IOException;
 import java.util.List;
 
-import joptsimple.OptionParser;
 import joptsimple.OptionSet;
 
 import org.apache.jackrabbit.oak.commons.pio.Closer;
@@ -32,15 +31,14 @@ import org.apache.jackrabbit.oak.upgrade.cli.parser.StoreArguments;
 
 public class OakUpgrade {
 
-    private static final List<String> RETIRED_CLASSIC_OPTIONS = List.of(
-            "early-shutdown", "fail-on-error", "skip-init", "skip-name-check");
-
     private static final String CLASSIC_UPGRADE_JAR_URL = "https://repo.maven.apache.org/maven2/org/apache/jackrabbit/"
             + "oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar";
 
     public static void main(String... args) throws IOException {
         try {
-            MigrationCliArguments cliArguments = new MigrationCliArguments(parseOptions(args));
+            OptionSet options = OptionParserFactory.create().parse(args);
+            warnAboutRetiredOptions(options);
+            MigrationCliArguments cliArguments = new MigrationCliArguments(options);
             if (cliArguments.hasOption(OptionParserFactory.HELP) || cliArguments.getArguments().isEmpty()) {
                 CliUtils.displayUsage();
                 return;
@@ -80,12 +78,9 @@ public class OakUpgrade {
         }
     }
 
-    /** Parse retired flags as no-ops without mistaking option values or paths for flags. */
-    private static OptionSet parseOptions(String... args) {
-        OptionParser parser = OptionParserFactory.create();
-        RETIRED_CLASSIC_OPTIONS.forEach(parser::accepts);
-        OptionSet options = parser.parse(args);
-        List<String> ignored = RETIRED_CLASSIC_OPTIONS.stream()
+    /** Warn only about parsed flags, not option values or paths. */
+    private static void warnAboutRetiredOptions(OptionSet options) {
+        List<String> ignored = OptionParserFactory.RETIRED_CLASSIC_OPTIONS.stream()
                 .filter(options::has)
                 .map(option -> "--" + option)
                 .toList();
@@ -94,7 +89,6 @@ public class OakUpgrade {
                     + "Remove them from Oak-to-Oak sidegrade commands. For Jackrabbit Classic migration, "
                     + "download oak-upgrade from Oak 2.8.0: %s%n", String.join(", ", ignored), CLASSIC_UPGRADE_JAR_URL);
         }
-        return options;
     }
 
 }

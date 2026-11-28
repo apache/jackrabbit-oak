@@ -78,6 +78,21 @@ public class StoreArgumentsTest {
         assertCopiedTo(destination);
     }
 
+    /** Programmatic sidegrade also accepts commands that still contain the retired flags. */
+    @Test
+    public void testSharedParserAcceptsRetiredFlags() throws Exception {
+        NodeStoreContainer source = new SegmentTarNodeStoreContainer(tmp.newFolder("oak-source"));
+        populateOakSource(source);
+        File destination = new File(tmp.getRoot(), "destination");
+        List<String> args = new ArrayList<>(RETIRED_OPTIONS);
+        args.add(source.getDescription());
+        args.add(destination.getPath());
+
+        OakUpgrade.migrate(parse(args.toArray(String[]::new)));
+
+        assertCopiedTo(destination);
+    }
+
     /** A typo in an option is not mistaken for a retired Classic flag. */
     @Test
     public void testUnrelatedOptionKeepsParserError() throws Exception {
@@ -258,17 +273,17 @@ public class StoreArgumentsTest {
         File output = tmp.newFile();
         List<String> command = new ArrayList<>(List.of(java.getPath(), "-cp", classpath, OakUpgrade.class.getName()));
         command.addAll(List.of(args));
-        try (Process process = new ProcessBuilder(command)
-                .redirectErrorStream(true).redirectOutput(output).start()) {
-            try {
-                Assert.assertTrue("CLI timed out", process.waitFor(30, TimeUnit.SECONDS));
-                String message = Files.readString(output.toPath());
-                Assert.assertEquals(message, expectedExitCode, process.exitValue());
-                return message;
-            } finally {
-                if (process.isAlive()) {
-                    process.destroyForcibly();
-                }
+        // Process is not AutoCloseable on Java 17.
+        Process process = new ProcessBuilder(command)
+                .redirectErrorStream(true).redirectOutput(output).start();
+        try {
+            Assert.assertTrue("CLI timed out", process.waitFor(30, TimeUnit.SECONDS));
+            String message = Files.readString(output.toPath());
+            Assert.assertEquals(message, expectedExitCode, process.exitValue());
+            return message;
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
             }
         }
     }
@@ -287,7 +302,7 @@ public class StoreArgumentsTest {
         Assert.assertTrue(error.getMessage(), error.getMessage().contains("segmentstore"));
     }
 
-    private static MigrationCliArguments parse(String... args) {
+    private static MigrationCliArguments parse(String... args) throws CliArgumentException {
         return new MigrationCliArguments(OptionParserFactory.create().parse(args));
     }
 }
