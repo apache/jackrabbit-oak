@@ -26,6 +26,9 @@ import org.slf4j.LoggerFactory;
 
 public class CliUtils {
 
+    public static final String CLASSIC_UPGRADE_JAR_URL = "https://repo.maven.apache.org/maven2/org/apache/jackrabbit/"
+            + "oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar";
+
     private static final Logger log = LoggerFactory.getLogger(OakUpgrade.class);
 
     public static void displayUsage() throws IOException {

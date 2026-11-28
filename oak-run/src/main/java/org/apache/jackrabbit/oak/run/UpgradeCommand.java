@@ -23,7 +23,9 @@ class UpgradeCommand implements Command {
 
     @Override
     public void execute(String... args) throws Exception {
-        System.out.println("This command was moved to the oak-upgrade module");
+        System.out.println("For Oak-to-Oak sidegrade, use the current oak-upgrade.");
+        System.out.println("For Jackrabbit Classic migration, download oak-upgrade from Oak 2.8.0: "
+                + "https://repo.maven.apache.org/maven2/org/apache/jackrabbit/oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar");
     }
 
 }

@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.List;
 
 import org.apache.jackrabbit.oak.plugins.segment.SegmentVersion;
+import org.apache.jackrabbit.oak.upgrade.cli.CliUtils;
 import org.apache.jackrabbit.oak.upgrade.cli.node.NodeStoreFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,7 +33,7 @@ import static org.apache.jackrabbit.oak.upgrade.cli.parser.StoreType.getMatching
 public class StoreArguments {
 
     private static final String CLASSIC_MIGRATION_GUIDANCE =
-            "For Jackrabbit Classic migration, use oak-upgrade from Oak 2.8.0.";
+            "For Jackrabbit Classic migration, download oak-upgrade from Oak 2.8.0: " + CliUtils.CLASSIC_UPGRADE_JAR_URL;
 
     public static final String SEGMENT_OLD_PREFIX = "segment-old:";
 
@@ -121,14 +122,20 @@ public class StoreArguments {
         if (source != null) {
             validateLocalSource(source);
         }
-        if (destination != null && !hasOakSegmentStore(destination) && hasClassicMarkers(destination)) {
-            throw new CliArgumentException("Jackrabbit Classic destinations are not supported. "
-                    + CLASSIC_MIGRATION_GUIDANCE, 1);
+        if (destination != null && hasClassicMarkers(destination)) {
+            if (!hasOakSegmentStore(destination)) {
+                throw new CliArgumentException("Jackrabbit Classic destinations are not supported. "
+                        + CLASSIC_MIGRATION_GUIDANCE, 1);
+            }
+            warnAboutMixedHome("destination");
         }
     }
 
     private static void validateLocalSource(File source) throws CliArgumentException {
         if (hasOakSegmentStore(source)) {
+            if (hasClassicMarkers(source)) {
+                warnAboutMixedHome("source");
+            }
             return;
         }
         if (hasClassicMarkers(source)) {
@@ -136,6 +143,13 @@ public class StoreArguments {
                     + CLASSIC_MIGRATION_GUIDANCE, 1);
         }
         throw new CliArgumentException("The source does not contain an Oak segment store: expected segmentstore/journal.log.", 1);
+    }
+
+    private static void warnAboutMixedHome(String role) {
+        log.warn("The local {} has an Oak journal and Jackrabbit Classic markers. Using the Oak segment store only. "
+                + "If an earlier Classic migration was interrupted, verify that the Oak store is complete "
+                + "before relying on the result. {}",
+                role, CLASSIC_MIGRATION_GUIDANCE);
     }
 
     private static boolean hasOakSegmentStore(File home) {

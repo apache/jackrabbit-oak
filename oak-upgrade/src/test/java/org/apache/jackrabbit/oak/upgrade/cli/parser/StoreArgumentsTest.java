@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.jackrabbit.oak.commons.junit.LogCustomizer;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
@@ -37,6 +38,7 @@ import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.slf4j.event.Level;
 
 public class StoreArgumentsTest {
 
@@ -45,6 +47,9 @@ public class StoreArgumentsTest {
     );
 
     private static final String RETIRED_OPTIONS_WARNING = "Warning: ignoring retired Jackrabbit Classic options:";
+
+    private static final String OAK_2_8_0_DOWNLOAD = "https://repo.maven.apache.org/maven2/org/apache/jackrabbit/"
+            + "oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar";
 
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
@@ -73,8 +78,7 @@ public class StoreArgumentsTest {
 
         List<String> warnings = output.lines().filter(line -> line.startsWith(RETIRED_OPTIONS_WARNING)).toList();
         Assert.assertEquals(output, List.of(RETIRED_OPTIONS_WARNING + " " + String.join(", ", RETIRED_OPTIONS) + "."), warnings);
-        Assert.assertTrue(output, output.contains("https://repo.maven.apache.org/maven2/org/apache/jackrabbit/"
-                + "oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar"));
+        Assert.assertTrue(output, output.contains(OAK_2_8_0_DOWNLOAD));
         assertCopiedTo(destination);
     }
 
@@ -232,7 +236,7 @@ public class StoreArgumentsTest {
         Files.createFile(home.toPath().resolve("repository.xml"));
         Files.createDirectory(home.toPath().resolve("workspaces"));
 
-        OakUpgrade.migrate(parse(source.getDescription(), home.getPath()));
+        assertMixedLayoutSidegrades("destination", source.getDescription(), home.getPath());
         assertCopiedTo(home);
     }
 
@@ -242,8 +246,24 @@ public class StoreArgumentsTest {
         Files.createDirectory(home.toPath().resolve("workspaces"));
 
         File destination = new File(tmp.getRoot(), "new-destination");
-        OakUpgrade.migrate(parse("--src-external-ds=false", source.getDescription(), destination.getPath()));
+        assertMixedLayoutSidegrades("source", "--src-external-ds=false", source.getDescription(), destination.getPath());
         assertCopiedTo(destination);
+    }
+
+    private static void assertMixedLayoutSidegrades(String role, String... args) throws Exception {
+        LogCustomizer warnings = LogCustomizer.forLogger(StoreArguments.class)
+                .filter(Level.WARN).contains("The local " + role + " has an Oak journal").create();
+        warnings.starting();
+        try {
+            OakUpgrade.migrate(parse(args));
+            Assert.assertEquals(1, warnings.getLogs().size());
+            String warning = warnings.getLogs().get(0);
+            Assert.assertTrue(warning, warning.contains("Using the Oak segment store only"));
+            Assert.assertTrue(warning, warning.contains("interrupted"));
+            Assert.assertTrue(warning, warning.contains(OAK_2_8_0_DOWNLOAD));
+        } finally {
+            warnings.finished();
+        }
     }
 
     private static void assertCopiedTo(File destination) throws Exception {
@@ -265,6 +285,7 @@ public class StoreArgumentsTest {
         CliArgumentException error = Assert.assertThrows(CliArgumentException.class, () -> OakUpgrade.migrate(parse(args)));
         Assert.assertTrue(error.getMessage(), error.getMessage().contains("Jackrabbit Classic destinations are not supported"));
         Assert.assertTrue(error.getMessage(), error.getMessage().contains("Oak 2.8.0"));
+        Assert.assertTrue(error.getMessage(), error.getMessage().contains(OAK_2_8_0_DOWNLOAD));
     }
 
     private String runCli(int expectedExitCode, String... args) throws Exception {
@@ -294,6 +315,7 @@ public class StoreArgumentsTest {
         System.arraycopy(descriptors, 0, args, 1, descriptors.length);
         CliArgumentException error = Assert.assertThrows(CliArgumentException.class, () -> OakUpgrade.migrate(parse(args)));
         Assert.assertTrue(error.getMessage(), error.getMessage().contains("Oak 2.8.0"));
+        Assert.assertTrue(error.getMessage(), error.getMessage().contains(OAK_2_8_0_DOWNLOAD));
     }
 
     private static void assertInvalidSegmentSource(String source, String destination) {

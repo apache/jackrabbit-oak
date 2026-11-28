@@ -31,9 +31,6 @@ import org.apache.jackrabbit.oak.upgrade.cli.parser.StoreArguments;
 
 public class OakUpgrade {
 
-    private static final String CLASSIC_UPGRADE_JAR_URL = "https://repo.maven.apache.org/maven2/org/apache/jackrabbit/"
-            + "oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar";
-
     public static void main(String... args) throws IOException {
         try {
             OptionSet options = OptionParserFactory.create().parse(args);
@@ -87,7 +84,7 @@ public class OakUpgrade {
         if (!ignored.isEmpty()) {
             System.err.printf("Warning: ignoring retired Jackrabbit Classic options: %s.%n"
                     + "Remove them from Oak-to-Oak sidegrade commands. For Jackrabbit Classic migration, "
-                    + "download oak-upgrade from Oak 2.8.0: %s%n", String.join(", ", ignored), CLASSIC_UPGRADE_JAR_URL);
+                    + "download oak-upgrade from Oak 2.8.0: %s%n", String.join(", ", ignored), CliUtils.CLASSIC_UPGRADE_JAR_URL);
         }
     }
 

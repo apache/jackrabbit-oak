@@ -58,6 +58,16 @@ Following parameters should be used for the JDBC node store:
 * Source database: `--src-password=... --src-user=...`
 * Destination database: `--user=... --password=...`
 
+Local Segment Tar and old Oak Segment sources must contain `segmentstore/journal.log`.
+If a local source or destination contains both that journal and Classic markers
+(`repository.xml` or `workspaces/`), sidegrade warns and uses only the Oak segment
+store. If an earlier Classic migration was interrupted, verify that the Oak store
+is complete before relying on a sidegrade.
+
+Custom sidegrade commit hooks that relied on `jackrabbit-core` or `jackrabbit-spi`
+must provide those libraries on their classpath; the current executable no longer
+bundles them.
+
 Examples:
 
     java -jar oak-upgrade-*.jar \
@@ -75,6 +85,10 @@ Examples:
 Use [oak-upgrade-2.8.0.jar](https://repo.maven.apache.org/maven2/org/apache/jackrabbit/oak-upgrade/2.8.0/oak-upgrade-2.8.0.jar)
 for the commands below. Newer releases of `oak-upgrade` still support Oak-to-Oak
 sidegrade, so you can sidegrade the resulting Oak repository if needed.
+
+Use 2.8.0 for Classic in-place scripts and commands that pass a separate
+`repository.xml` argument. Java tools that call `RepositoryUpgrade` or other
+removed Classic migration APIs must also keep using 2.8.0 for that step.
 
 Pass the path to the Jackrabbit Classic `repository` directory as the source.
 You can optionally pass the path to `repository.xml` as a separate argument.
