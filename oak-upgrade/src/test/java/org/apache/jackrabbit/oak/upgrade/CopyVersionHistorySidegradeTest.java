@@ -107,7 +107,7 @@ public class CopyVersionHistorySidegradeTest {
     }
 
     @Test
-    public void logsHookProgressUnderSidegradeCategory() throws RepositoryException, IOException {
+    public void logsHookProgressUnderSidegradeCategory() throws RepositoryException {
         LogCustomizer logs = LogCustomizer.forLogger(RepositorySidegrade.class)
                 .enable(Level.INFO).contains("Processing commit via").create();
         logs.starting();
@@ -121,7 +121,7 @@ public class CopyVersionHistorySidegradeTest {
 
     /** A custom sidegrade hook can add content to the migrated state. */
     @Test
-    public void persistsChangesMadeByCustomCommitHook() throws RepositoryException, IOException {
+    public void persistsChangesMadeByCustomCommitHook() throws RepositoryException {
         NodeStore target = new MemoryNodeStore();
         RepositorySidegrade sidegrade = new RepositorySidegrade(sourceNodeStore, target);
         sidegrade.setCustomCommitHooks(List.of((before, after, info) -> {
