@@ -17,6 +17,7 @@
 package org.apache.jackrabbit.oak.plugins.index.elastic;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
@@ -68,6 +69,7 @@ public class ElasticConnectionTest {
         ElasticConnection.FT_OAK_12234_DISABLE.set(false);
         ElasticFeatureToggles.FT_OAK_12366_DISABLE.set(false);
         System.clearProperty(ElasticConnection.PROP_RESPONSE_THREAD_POOL_SIZE);
+        System.clearProperty(ElasticConnection.PROP_HTTP_COMPRESSION_ENABLED);
     }
 
     private static ElasticConnection defaultConnection() {
@@ -179,5 +181,16 @@ public class ElasticConnectionTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    public void httpCompressionIsEnabledByDefault() {
+        assertTrue(ElasticConnection.isHttpCompressionEnabled());
+    }
+
+    @Test
+    public void httpCompressionCanBeDisabledWithSystemProperty() {
+        System.setProperty(ElasticConnection.PROP_HTTP_COMPRESSION_ENABLED, Boolean.FALSE.toString());
+        assertFalse(ElasticConnection.isHttpCompressionEnabled());
     }
 }
