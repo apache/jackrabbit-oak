@@ -394,7 +394,8 @@ public class DocumentNodeStoreBuilderTest {
 
     // Zero-capacity evictions remove metadata instead of leaking it.
     @Test
-    public void zeroWeightEvictionReachesAsyncPersistentCache() throws Exception {
+    public void zeroWeightEvictionRemovesMetadataWhenFeatureIsEnabled() throws Exception {
+        DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
         DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
                 .memoryCacheSize(0)
                 .setPersistentCache(temp.newFolder().getAbsolutePath() + ",+asyncDiff");

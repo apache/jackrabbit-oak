@@ -106,7 +106,7 @@ public class DocumentNodeStoreBuilder<T extends DocumentNodeStoreBuilder<T>> {
 
     /**
      * CacheLIRS is the default. The legacy guavaCache property selects the Caffeine
-     * SYNC fallback independently of the Caffeine feature toggle.
+     * fallback independently of the Caffeine feature toggle.
      */
     private static final boolean LIRS_CACHE = !Boolean.getBoolean("oak.documentMK.guavaCache");
 
@@ -1104,15 +1104,17 @@ public class DocumentNodeStoreBuilder<T extends DocumentNodeStoreBuilder<T>> {
         }
         CacheBuilder<K, V> builder = CacheBuilder.<K, V>newBuilder()
                 .maximumWeight(maxWeight)
-                .asyncMaintenance(false)
+                .asyncMaintenance(!caffeine)
                 .weigher(weigher::weigh)
                 .recordStats();
-        // PersistentCache registers its listener after the memory cache is built.
-        builder.evictionListener((k, v, cause) -> {
-            for (EvictionListener<K, V> l : listeners) {
-                l.evicted(k, v, cause);
-            }
-        });
+        if (caffeine || !listeners.isEmpty()) {
+            // PersistentCache registers its listener after the memory cache is built.
+            builder.evictionListener((k, v, cause) -> {
+                for (EvictionListener<K, V> l : listeners) {
+                    l.evicted(k, v, cause);
+                }
+            });
+        }
         return builder.build();
     }
 

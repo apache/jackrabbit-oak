@@ -292,7 +292,6 @@ public class DocumentNodeStoreService {
         closer = Closer.create();
         this.config = DocumentNodeStoreServiceConfiguration.create(context,
                 configurationAdmin, preset.configuration, config);
-        this.context = context;
         whiteboard = new OsgiWhiteboard(context.getBundleContext());
         executor = new WhiteboardExecutor();
         executor.start(whiteboard);
@@ -306,8 +305,18 @@ public class DocumentNodeStoreService {
                 new FeatureToggle(DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE,
                         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED),
                 Collections.emptyMap()));
-
-        registerNodeStoreIfPossible();
+        // Dependency bindings treat a non-null context as readiness to start the store.
+        this.context = context;
+        try {
+            registerNodeStoreIfPossible();
+        } catch (Exception e) {
+            try {
+                closer.close();
+            } catch (IOException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
     }
 
     private void registerNodeStoreIfPossible() throws IOException {

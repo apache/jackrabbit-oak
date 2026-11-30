@@ -43,6 +43,36 @@ public class DocumentCacheMaintenanceTest {
         checkCallbackThread();
     }
 
+    /** A disabled feature must not attach new persistent eviction callbacks to fallback caches. */
+    @Test
+    public void disabledFeaturePreservesFallbackEvictionBehavior() throws Exception {
+        AtomicInteger callbacks = new AtomicInteger();
+        PersistentCache persistence = Mockito.mock(PersistentCache.class);
+        Mockito.doAnswer(invocation -> {
+            Cache<?, ?> memory = invocation.getArgument(2);
+            return Mockito.mock(Cache.class, Mockito.withSettings().extraInterfaces(EvictionListener.class)
+                    .defaultAnswer(callback -> {
+                        if (callback.getMethod().getName().equals("evicted")) {
+                            callbacks.incrementAndGet();
+                        }
+                        return AdditionalAnswers.delegatesTo(memory).answer(callback);
+                    }));
+        }).when(persistence).wrap(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(false);
+        try {
+            long[] sizes = Boolean.getBoolean("oak.documentMK.guavaCache") ? new long[] {0, 1000} : new long[] {0};
+            for (long size : sizes) {
+                Cache<CacheValue, StringValue> cache = new RecordingBuilder(persistence)
+                        .memoryCacheSize(size).withWeigher((key, value) -> 1000).buildMemoryDiffCache();
+                cache.get(key(), k -> new StringValue("value"));
+                cache.cleanUp();
+                Assert.assertEquals("The disabled feature must retain the previous fallback behavior", 0, callbacks.get());
+            }
+        } finally {
+            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
+        }
+    }
+
     private void checkCallbackThread() throws Exception {
         RecordingCallback callbackThread = new RecordingCallback();
         PersistentCache persistence = Mockito.spy(new PersistentCache(folder.newFolder().getAbsolutePath() + ",+asyncDiff"));

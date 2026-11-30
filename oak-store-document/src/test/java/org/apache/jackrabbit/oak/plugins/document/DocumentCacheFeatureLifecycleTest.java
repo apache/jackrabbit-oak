@@ -17,10 +17,14 @@
 package org.apache.jackrabbit.oak.plugins.document;
 
 import java.io.File;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.sql.DataSource;
 
@@ -37,6 +41,9 @@ import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
+import org.osgi.framework.BundleContext;
+import org.osgi.service.component.ComponentContext;
 
 /** Tests the registered cache toggle in {@link DocumentNodeStoreService}. */
 public class DocumentCacheFeatureLifecycleTest {
@@ -86,6 +93,77 @@ public class DocumentCacheFeatureLifecycleTest {
             }
             dataSource.dispose();
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
+        }
+    }
+
+    /** Failed activation must not leave the new feature toggle registered. */
+    @Test
+    public void failedActivationDoesNotLeakCacheFeature() throws Exception {
+        context.registerService(StatisticsProvider.class, StatisticsProvider.NOOP);
+        context.registerInjectActivateService(new DocumentNodeStoreService.Preset());
+        Map<String, Object> config = new HashMap<>();
+        config.put("documentStoreType", "MONGO");
+        config.put("leaseCheckMode", "INVALID");
+        config.put("repository.home", folder.newFolder().getAbsolutePath());
+        MockOsgi.setConfigForPid(context.bundleContext(), DocumentNodeStoreService.class.getName(), config);
+        DocumentNodeStoreService service = new DocumentNodeStoreService();
+        try {
+            MockOsgi.injectServices(service, context.bundleContext());
+            RuntimeException failure = Assert.assertThrows(RuntimeException.class,
+                    () -> MockOsgi.activate(service, context.bundleContext()));
+            Throwable cause = failure;
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            Assert.assertTrue(cause instanceof IllegalArgumentException);
+            Assert.assertTrue(cause.getMessage().contains("INVALID"));
+            Assert.assertFalse("Failed activation must not leave a cache toggle behind",
+                    Arrays.stream(context.getServices(FeatureToggle.class, null))
+                            .anyMatch(candidate -> DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE.equals(candidate.getName())));
+        } finally {
+            MockOsgi.deactivate(service, context.bundleContext());
+        }
+    }
+
+    /** Data sources arriving during activation must wait for the RDB configuration to be ready. */
+    @Test
+    public void dataSourcesCannotStartStoreDuringActivationSetup() throws Exception {
+        JdbcConnectionPool dataSource = JdbcConnectionPool.create(
+                "jdbc:h2:" + folder.newFolder().getAbsolutePath() + "/repository", "sa", "");
+        context.registerService(StatisticsProvider.class, StatisticsProvider.NOOP);
+        context.registerInjectActivateService(new DocumentNodeStoreService.Preset());
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("documentStoreType", "RDB");
+        properties.put("mongouri", "invalid-mongo-uri");
+        properties.put("persistentCache", "-");
+        properties.put("journalCache", "-");
+        properties.put("repository.home", folder.newFolder().getAbsolutePath());
+        BundleContext bundleContext = context.bundleContext();
+        MockOsgi.setConfigForPid(bundleContext, DocumentNodeStoreService.class.getName(), properties);
+        Configuration configuration = (Configuration) Proxy.newProxyInstance(
+                Configuration.class.getClassLoader(), new Class<?>[] {Configuration.class},
+                (proxy, method, args) -> properties.getOrDefault(method.getName().replace('_', '.'), method.getDefaultValue()));
+        DocumentNodeStoreService service = new DocumentNodeStoreService();
+        MockOsgi.injectServices(service, bundleContext);
+        ComponentContext activationContext = Mockito.spy(MockOsgi.newComponentContext(bundleContext, properties));
+        AtomicBoolean bound = new AtomicBoolean();
+        Mockito.doAnswer(invocation -> {
+            if (bound.compareAndSet(false, true)) {
+                service.bindDataSource(dataSource);
+                service.bindBlobDataSource(dataSource);
+            }
+            return bundleContext;
+        }).when(activationContext).getBundleContext();
+        try {
+            service.activate(activationContext, configuration);
+            Assert.assertNotNull(context.getService(DocumentNodeStore.class));
+            try (Connection connection = dataSource.getConnection();
+                    ResultSet tables = connection.getMetaData().getTables(null, null, "NODES", null)) {
+                Assert.assertTrue("The configured RDB data source must contain the node table", tables.next());
+            }
+        } finally {
+            MockOsgi.deactivate(service, bundleContext);
+            dataSource.dispose();
         }
     }
 
