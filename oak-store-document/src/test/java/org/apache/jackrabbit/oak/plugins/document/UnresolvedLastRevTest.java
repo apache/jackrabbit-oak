@@ -167,11 +167,15 @@ public class UnresolvedLastRevTest extends UnresolvedLastRevTestBase {
 
     @Test
     public void systemPropertyRestoresLegacyBehavior() throws Exception {
-        System.setProperty(SYS_PROP_LEGACY_UNRESOLVED_LAST_REV, "true");
+        String previous = System.setProperty(SYS_PROP_LEGACY_UNRESOLVED_LAST_REV, "true");
         try {
             createNodeStores(null);
         } finally {
-            System.clearProperty(SYS_PROP_LEGACY_UNRESOLVED_LAST_REV);
+            if (previous == null) {
+                System.clearProperty(SYS_PROP_LEGACY_UNRESOLVED_LAST_REV);
+            } else {
+                System.setProperty(SYS_PROP_LEGACY_UNRESOLVED_LAST_REV, previous);
+            }
         }
         prepare(reader);
         commitAndSplitUnseenByReader();
