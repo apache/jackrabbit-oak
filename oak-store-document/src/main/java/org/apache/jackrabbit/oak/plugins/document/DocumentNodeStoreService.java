@@ -228,6 +228,10 @@ public class DocumentNodeStoreService {
      * revision of a node when the most recent change of a cluster node cannot
      * be resolved to a committed revision. The fix is enabled by default,
      * enabling this toggle reverts to the previous behavior.
+     * <p>
+     * The toggle is evaluated when a node state is computed from its document.
+     * Node states already in the node cache are not recomputed when the toggle
+     * changes. See also {@link DocumentNodeStore#SYS_PROP_LEGACY_UNRESOLVED_LAST_REV}.
      */
     static final String FT_NAME_LEGACY_UNRESOLVED_LAST_REV = "FT_LEGACY_UNRESOLVED_LAST_REV_OAK-12557";
 

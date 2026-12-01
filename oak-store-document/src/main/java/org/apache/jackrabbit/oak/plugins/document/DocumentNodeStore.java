@@ -188,11 +188,16 @@ public final class DocumentNodeStore
     private boolean disableJournalDiff = SystemPropertySupplier.create(SYS_PROP_DISABLE_JOURNAL, Boolean.FALSE).loggingTo(LOG)
             .get();
 
-    public static final String SYS_PROP_LEGACY_UNRESOLVED_LAST_REV = "oak.documentMK.legacyUnresolvedLastRev";
     /**
-     * Restores the legacy computation of the last revision of a node when the
-     * most recent change of a cluster node cannot be resolved. See OAK-12557.
+     * System property to restore the legacy computation of the last revision
+     * of a node when the most recent change of a cluster node cannot be
+     * resolved (OAK-12557). The property is read once, when the
+     * {@code DocumentNodeStore} is created. Use the feature toggle
+     * {@code FT_LEGACY_UNRESOLVED_LAST_REV_OAK-12557} to change the behavior
+     * at runtime.
      */
+    public static final String SYS_PROP_LEGACY_UNRESOLVED_LAST_REV = "oak.documentMK.legacyUnresolvedLastRev";
+
     private final boolean legacyUnresolvedLastRev = SystemPropertySupplier.create(
             SYS_PROP_LEGACY_UNRESOLVED_LAST_REV, Boolean.FALSE).loggingTo(LOG).get();
 
