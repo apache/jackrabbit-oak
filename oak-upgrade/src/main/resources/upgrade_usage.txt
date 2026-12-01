@@ -24,7 +24,7 @@ A descriptor of the Oak node store. Possible options:
 
   * path to the segment-tar store
   * az:https://myaccount.blob.core.windows.net/container/repo (don't forget to set AZURE_SECRET_KEY env variable)
-  * segment-old:/path/to/old/oak/repository
+  * segment-old:/path/to/oak/repository (legacy Oak Segment, before Oak 1.6)
   * jdbc:... (requires passing username and password as separate parameters)
   * mongodb://host:port/database
 
