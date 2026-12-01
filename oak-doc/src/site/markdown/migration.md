@@ -59,11 +59,12 @@ Following parameters should be used for the JDBC node store:
 * Destination database: `--user=... --password=...`
 
 Local Segment Tar and old Oak Segment sources must contain `segmentstore/journal.log`.
-If a local source or destination contains both that journal and Classic markers
+If a local source contains both that journal and Classic markers
 (`repository.xml` or `workspaces/`), sidegrade warns and uses only the Oak segment
-store. A destination with Classic markers is rejected if its Oak journal is
-missing or empty. If an earlier Classic migration was interrupted, verify that
-the Oak store is complete before relying on a sidegrade.
+store. If an earlier Classic migration was interrupted, verify that the Oak store
+is complete before relying on a sidegrade.
+Destinations with Classic markers are always rejected, even if they contain an
+Oak journal. Choose a new destination or an existing Oak store without Classic markers.
 
 Custom sidegrade commit hooks that relied on `jackrabbit-core` or `jackrabbit-spi`
 must provide those libraries on their classpath; the current executable no longer

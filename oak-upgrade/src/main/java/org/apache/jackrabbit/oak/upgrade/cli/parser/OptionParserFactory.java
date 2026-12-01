@@ -100,7 +100,8 @@ public class OptionParserFactory {
         addPathsOptions(op);
         addVersioningOptions(op);
         addMiscOptions(op);
-        RETIRED_CLASSIC_OPTIONS.forEach(op::accepts);
+        RETIRED_CLASSIC_OPTIONS.forEach(option ->
+                op.accepts(option, "Ineffective option kept for compatibility"));
         return op;
     }
 

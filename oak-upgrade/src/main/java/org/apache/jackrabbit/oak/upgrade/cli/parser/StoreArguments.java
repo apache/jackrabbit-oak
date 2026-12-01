@@ -104,11 +104,7 @@ public class StoreArguments {
         return !srcHasExternalBlobRefs;
     }
 
-    /**
-     * Check local paths before opening either store. A destination with Classic
-     * markers needs a non-empty Oak journal so an empty placeholder cannot
-     * trigger initialization of a new Oak store there.
-     */
+    /** Reject ambiguous Classic destinations before either store can create files. */
     private static void validateDescriptors(StoreDescriptor src, StoreDescriptor dst) throws CliArgumentException {
         if (src.getType() == dst.getType() && src.path.equals(dst.path)) {
             throw new CliArgumentException("The source and the destination is the same repository.", 1);
@@ -124,20 +120,16 @@ public class StoreArguments {
             validateLocalSource(source);
         }
         if (destination != null && hasClassicMarkers(destination)) {
-            File journal = segmentJournal(destination);
-            if (!journal.isFile() || journal.length() == 0) {
-                throw new CliArgumentException("Jackrabbit Classic destinations are not supported. "
-                        + "Choose a new Oak destination or an existing Oak store with a non-empty segmentstore/journal.log. "
-                        + CLASSIC_MIGRATION_GUIDANCE, 1);
-            }
-            warnAboutMixedHome("destination");
+            throw new CliArgumentException("Jackrabbit Classic destinations are not supported. "
+                    + "Choose a new Oak destination or an existing Oak store without Jackrabbit Classic markers. "
+                    + CLASSIC_MIGRATION_GUIDANCE, 1);
         }
     }
 
     private static void validateLocalSource(File source) throws CliArgumentException {
         if (segmentJournal(source).isFile()) {
             if (hasClassicMarkers(source)) {
-                warnAboutMixedHome("source");
+                warnAboutMixedSource();
             }
             return;
         }
@@ -148,11 +140,11 @@ public class StoreArguments {
         throw new CliArgumentException("The source does not contain an Oak segment store: expected segmentstore/journal.log.", 1);
     }
 
-    private static void warnAboutMixedHome(String role) {
-        log.warn("The local {} has an Oak journal and Jackrabbit Classic markers. Using the Oak segment store only. "
+    private static void warnAboutMixedSource() {
+        log.warn("The local source has an Oak journal and Jackrabbit Classic markers. Using the Oak segment store only. "
                 + "If an earlier Classic migration was interrupted, verify that the Oak store is complete "
                 + "before relying on the result. {}",
-                role, CLASSIC_MIGRATION_GUIDANCE);
+                CLASSIC_MIGRATION_GUIDANCE);
     }
 
     private static File segmentJournal(File home) {

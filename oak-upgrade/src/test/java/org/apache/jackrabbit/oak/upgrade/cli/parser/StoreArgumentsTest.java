@@ -18,12 +18,17 @@ package org.apache.jackrabbit.oak.upgrade.cli.parser;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.apache.jackrabbit.oak.commons.junit.LogCustomizer;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
@@ -80,6 +85,16 @@ public class StoreArgumentsTest {
         Assert.assertEquals(output, List.of(RETIRED_OPTIONS_WARNING + " " + String.join(", ", RETIRED_OPTIONS) + "."), warnings);
         Assert.assertTrue(output, output.contains(OAK_2_8_0_DOWNLOAD));
         assertCopiedTo(destination);
+    }
+
+    /** Warnings identify only the retired option actually supplied. */
+    @Test
+    public void testRetiredFlagsRemainIndependent() throws Exception {
+        for (String option : RETIRED_OPTIONS) {
+            String output = runCli(0, option, "--help");
+            List<String> warnings = output.lines().filter(line -> line.startsWith(RETIRED_OPTIONS_WARNING)).toList();
+            Assert.assertEquals(output, List.of(RETIRED_OPTIONS_WARNING + " " + option + "."), warnings);
+        }
     }
 
     /** Programmatic sidegrade also accepts commands that still contain the retired flags. */
@@ -241,20 +256,48 @@ public class StoreArgumentsTest {
         assertSidegradeWithClassicArtifacts(new SegmentNodeStoreContainer(home), home);
     }
 
-    /** Leftover Classic files do not prevent writes to an existing Oak store. */
+    /** A populated Oak journal does not make a Classic-marked destination writable. */
     @Test
-    public void testSidegradeToOakDestinationWithClassicArtifacts() throws Exception {
+    public void testOakDestinationWithClassicArtifactsIsNotModified() throws Exception {
+        File home = tmp.newFolder("oak-destination");
+        assertDestinationWithClassicArtifactsRejected(new SegmentTarNodeStoreContainer(home), home);
+    }
+
+    /** Old Segment destinations have the same Classic-marker restrictions as Segment Tar. */
+    @Test
+    public void testOldSegmentDestinationWithClassicArtifactsIsNotModified() throws Exception {
+        File home = tmp.newFolder("old-segment-destination");
+        assertDestinationWithClassicArtifactsRejected(new SegmentNodeStoreContainer(home), home);
+    }
+
+    private void assertDestinationWithClassicArtifactsRejected(NodeStoreContainer target, File home) throws Exception {
         NodeStoreContainer source = new SegmentTarNodeStoreContainer(tmp.newFolder("oak-source"));
         populateOakSource(source);
-        File home = tmp.newFolder("oak-destination");
-        try (NodeStoreContainer target = new SegmentTarNodeStoreContainer(home)) {
+        try (target) {
             target.open();
         }
+        Assert.assertTrue(Files.size(home.toPath().resolve("segmentstore/journal.log")) > 0);
         Files.createFile(home.toPath().resolve("repository.xml"));
         Files.createDirectory(home.toPath().resolve("workspaces"));
 
-        assertMixedLayoutSidegrades("destination", source.getDescription(), home.getPath());
-        assertCopiedTo(home);
+        Map<Path, byte[]> before = snapshotFiles(home);
+        assertClassicDestinationRejected(source.getDescription(), target.getDescription());
+        Map<Path, byte[]> after = snapshotFiles(home);
+        Assert.assertEquals(before.keySet(), after.keySet());
+        for (Path path : before.keySet()) {
+            Assert.assertArrayEquals(path.toString(), before.get(path), after.get(path));
+        }
+        Assert.assertTrue(Files.isDirectory(home.toPath().resolve("workspaces")));
+    }
+
+    private static Map<Path, byte[]> snapshotFiles(File home) throws IOException {
+        Map<Path, byte[]> files = new LinkedHashMap<>();
+        try (Stream<Path> paths = Files.walk(home.toPath())) {
+            for (Path path : paths.filter(Files::isRegularFile).toList()) {
+                files.put(home.toPath().relativize(path), Files.readAllBytes(path));
+            }
+        }
+        return files;
     }
 
     private void assertSidegradeWithClassicArtifacts(NodeStoreContainer source, File home) throws Exception {
@@ -263,13 +306,13 @@ public class StoreArgumentsTest {
         Files.createDirectory(home.toPath().resolve("workspaces"));
 
         File destination = new File(tmp.getRoot(), "new-destination");
-        assertMixedLayoutSidegrades("source", "--src-external-ds=false", source.getDescription(), destination.getPath());
+        assertMixedSourceSidegrades("--src-external-ds=false", source.getDescription(), destination.getPath());
         assertCopiedTo(destination);
     }
 
-    private static void assertMixedLayoutSidegrades(String role, String... args) throws Exception {
+    private static void assertMixedSourceSidegrades(String... args) throws Exception {
         LogCustomizer warnings = LogCustomizer.forLogger(StoreArguments.class)
-                .filter(Level.WARN).contains("The local " + role + " has an Oak journal").create();
+                .filter(Level.WARN).contains("The local source has an Oak journal").create();
         warnings.starting();
         try {
             OakUpgrade.migrate(parse(args));
