@@ -39,6 +39,12 @@ public @interface Configuration {
     boolean diskCacheEnabled() default false;
 
     @AttributeDefinition(
+            name = "Disk cache type",
+            description = "Disk cache implementation: LEGACY, SYNC or ASYNC. Only LEGACY can be combined with Redis."
+    )
+    String diskCacheType() default "LEGACY";
+
+    @AttributeDefinition(
             name = "Disk cache persistence directory",
             description = "Path on the file system where disk cache persistence data will be stored."
     )

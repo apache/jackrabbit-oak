@@ -17,7 +17,7 @@
 package org.apache.jackrabbit.oak.segment.azure.tool;
 
 import com.azure.storage.blob.BlobContainerClient;
-import org.apache.jackrabbit.oak.segment.azure.tool.AzureCheck.PersistentCacheType;
+import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;

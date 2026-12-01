@@ -21,7 +21,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.LinkedHashSet;
-import java.util.Locale;
 import java.util.Set;
 
 import joptsimple.OptionParser;
@@ -29,7 +28,7 @@ import joptsimple.OptionSet;
 import joptsimple.OptionSpec;
 import org.apache.jackrabbit.oak.run.commons.Command;
 import org.apache.jackrabbit.oak.segment.azure.tool.AzureCheck;
-import org.apache.jackrabbit.oak.segment.azure.tool.AzureCheck.PersistentCacheType;
+import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.apache.jackrabbit.oak.segment.tool.Check;
 
 class CheckCommand implements Command {
@@ -126,7 +125,7 @@ class CheckCommand implements Command {
             if (options.has(persistentCachePath)) {
                 PersistentCacheType cacheType;
                 try {
-                    cacheType = PersistentCacheType.valueOf(persistentCacheType.value(options).toUpperCase(Locale.ROOT));
+                    cacheType = PersistentCacheType.fromString(persistentCacheType.value(options));
                 } catch (IllegalArgumentException e) {
                     return usageError(parser, "--persistent-cache-type must be legacy, sync or async");
                 }

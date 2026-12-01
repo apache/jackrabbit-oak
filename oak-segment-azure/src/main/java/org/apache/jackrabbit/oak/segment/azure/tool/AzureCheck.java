@@ -17,24 +17,22 @@
 package org.apache.jackrabbit.oak.segment.azure.tool;
 
 import com.azure.storage.blob.BlobContainerClient;
+import org.apache.jackrabbit.oak.commons.pio.Closer;
 import org.apache.jackrabbit.oak.segment.azure.AzurePersistence;
 import org.apache.jackrabbit.oak.segment.file.FileStoreBuilder;
 import org.apache.jackrabbit.oak.segment.file.JournalReader;
 import org.apache.jackrabbit.oak.segment.file.ReadOnlyFileStore;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.AbstractPersistentDiskCacheV2;
 import org.apache.jackrabbit.oak.segment.remote.persistentcache.DiskCacheIOMonitor;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentDiskCache;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentDiskCacheV2Async;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentDiskCacheV2Sync;
+import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.apache.jackrabbit.oak.segment.spi.monitor.IOMonitorAdapter;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentNodeStorePersistence;
 import org.apache.jackrabbit.oak.segment.spi.persistence.persistentcache.CachingPersistence;
+import org.apache.jackrabbit.oak.segment.spi.persistence.persistentcache.PersistentCache;
 import org.apache.jackrabbit.oak.segment.tool.Check;
 import org.apache.jackrabbit.oak.segment.tool.check.CheckHelper;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 
 import java.io.File;
-import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,9 +46,6 @@ import static org.apache.jackrabbit.oak.commons.IOUtils.humanReadableByteCount;
 import static org.apache.jackrabbit.oak.segment.file.FileStoreBuilder.fileStoreBuilder;
 
 public class AzureCheck {
-    public enum PersistentCacheType {
-        LEGACY, SYNC, ASYNC
-    }
 
     /**
      * Create a builder for the {@link Check} command.
@@ -441,23 +436,14 @@ public class AzureCheck {
             persistence = ToolUtils.newSegmentNodeStorePersistence(ToolUtils.SegmentStoreType.AZURE, path);
         }
 
-        try {
+        try (Closer closer = Closer.create()) {
             if (persistentCachePath == null) {
                 return runCheck(persistence);
             }
             int sizeMb = Math.multiplyExact(persistentCacheSizeGb, 1024);
             DiskCacheIOMonitor monitor = new DiskCacheIOMonitor(StatisticsProvider.NOOP);
-            if (persistentCacheType == PersistentCacheType.LEGACY) {
-                try (PersistentDiskCache cache = new PersistentDiskCache(new File(persistentCachePath), sizeMb, monitor)) {
-                    return runCheck(new CachingPersistence(cache, persistence));
-                }
-            }
-            Path cachePath = Path.of(persistentCachePath);
-            try (AbstractPersistentDiskCacheV2 cache = persistentCacheType == PersistentCacheType.SYNC
-                    ? new PersistentDiskCacheV2Sync(cachePath, sizeMb, monitor)
-                    : new PersistentDiskCacheV2Async(cachePath, sizeMb, monitor)) {
-                return runCheck(new CachingPersistence(cache, persistence));
-            }
+            PersistentCache cache = persistentCacheType.newCache(Path.of(persistentCachePath), sizeMb, monitor, closer);
+            return runCheck(new CachingPersistence(cache, persistence));
         } catch (Exception e) {
             e.printStackTrace(err);
             return 1;

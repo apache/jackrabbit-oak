@@ -17,7 +17,7 @@
 package org.apache.jackrabbit.oak.run;
 
 import org.apache.jackrabbit.oak.segment.azure.tool.AzureCheck;
-import org.apache.jackrabbit.oak.segment.azure.tool.AzureCheck.PersistentCacheType;
+import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.junit.Test;
 import org.mockito.MockedStatic;
 
