@@ -2181,10 +2181,17 @@ public final class NodeDocument extends Document {
             if (Utils.isCommitted(commitValue)) {
                 lastRevs.update(commitRev);
                 clusterIds.remove(r.getClusterId());
-            } else if (branch != null && branch.containsCommit(commitRev.asBranchRevision())) {
-                lastRevs.updateBranch(commitRev.asBranchRevision());
-                clusterIds.remove(r.getClusterId());
-            } else if (unresolvedFallback) {
+                continue;
+            }
+            if (branch != null) {
+                Revision branchRev = commitRev.asBranchRevision();
+                if (branch.containsCommit(branchRev)) {
+                    lastRevs.updateBranch(branchRev);
+                    clusterIds.remove(r.getClusterId());
+                    continue;
+                }
+            }
+            if (unresolvedFallback) {
                 updateWithReadRevision(lastRevs, readRevision, r.getClusterId());
             }
         }
