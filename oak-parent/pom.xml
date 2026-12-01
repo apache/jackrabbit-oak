@@ -57,9 +57,10 @@
     <segment.db>SegmentMK</segment.db>
     <lucene.version>4.7.2</lucene.version>
     <mongo.driver.version>5.8.1</mongo.driver.version>
-    <slf4j.api.version>2.0.20</slf4j.api.version>
-    <slf4j.version>2.0.20</slf4j.version> <!-- sync with logback version -->
-    <logback.version>1.6.4</logback.version>
+    <slf4j.api.version>1.7.36</slf4j.api.version>
+    <slf4j.version>2.0.20</slf4j.version> <!-- sync with logback.runtime.version -->
+    <logback.version>1.2.13</logback.version> <!-- library test backend -->
+    <logback.runtime.version>1.6.4</logback.runtime.version>
     <h2.version>2.1.214</h2.version>
     <tika.version>1.28.5</tika.version>
     <derby.version>10.16.1.1</derby.version>
@@ -70,7 +71,7 @@
     <pax-exam.version>4.14.0</pax-exam.version>
     <pax-url.version>2.6.17</pax-url.version>
     <groovy.version>4.0.33</groovy.version>
-    <netty.version>4.1.139.Final</netty.version>
+    <netty.version>4.1.140.Final</netty.version>
     <aws.sdk.version>2.38.9</aws.sdk.version>
     <!-- determines the bytecode version (i.e. the minimum JRE required to run the build artifact) -->
     <javaTargetVersion>17</javaTargetVersion>
@@ -393,6 +394,32 @@
     </pluginManagement>
     <plugins>
       <plugin>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>netty-version-alignment</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>io.netty:*</exclude>
+                  </excludes>
+                  <includes>
+                    <include>io.netty:*:[${netty.version}]</include>
+                    <include>io.netty:netty-tcnative*</include>
+                    <include>io.netty:netty-incubator*</include>
+                  </includes>
+                  <message>Netty dependencies must use ${netty.version}; native TLS and incubator artifacts have separate version schemes.</message>
+                </bannedDependencies>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
         <artifactId>maven-dependency-plugin</artifactId>
       </plugin>
       <plugin>
@@ -494,6 +521,13 @@
 
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-bom</artifactId>
+        <version>${netty.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
       <dependency>
         <groupId>org.osgi</groupId>
         <artifactId>osgi.core</artifactId>
@@ -598,22 +632,22 @@
       <dependency>
         <groupId>org.slf4j</groupId>
         <artifactId>slf4j-simple</artifactId>
-        <version>${slf4j.version}</version>
+        <version>${slf4j.api.version}</version>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>
         <artifactId>log4j-over-slf4j</artifactId>
-        <version>${slf4j.version}</version>
+        <version>${slf4j.api.version}</version>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>
         <artifactId>jcl-over-slf4j</artifactId>
-        <version>${slf4j.version}</version>
+        <version>${slf4j.api.version}</version>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>
         <artifactId>jul-to-slf4j</artifactId>
-        <version>${slf4j.version}</version>
+        <version>${slf4j.api.version}</version>
       </dependency>
       <dependency>
         <groupId>ch.qos.logback</groupId>
@@ -685,12 +719,12 @@
       <dependency>
         <groupId>org.apache.tomcat</groupId>
         <artifactId>tomcat-jdbc</artifactId>
-        <version>9.0.121</version>
+        <version>9.0.123</version>
       </dependency>
       <dependency>
         <groupId>org.apache.tomcat</groupId>
         <artifactId>tomcat-juli</artifactId>
-        <version>9.0.121</version>
+        <version>9.0.123</version>
       </dependency>
       <dependency>
         <groupId>org.apache.felix</groupId>
@@ -946,6 +980,14 @@
   </dependencyManagement>
 
   <profiles>
+    <!-- Runtime compatibility checks only; compile library classes against the default 1.7 API. -->
+    <profile>
+      <id>slf4j-2.0</id>
+      <properties>
+        <slf4j.api.version>${slf4j.version}</slf4j.api.version>
+        <logback.version>${logback.runtime.version}</logback.version>
+      </properties>
+    </profile>
     <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -  Unit testing profiles -->
     <profile>
          <id>unittesting</id>
@@ -961,6 +1003,18 @@
             </plugins>
          </build>
     </profile>
+    <profile>
+      <id>skip-jacoco-on-single-test</id>
+      <activation>
+        <property>
+          <name>test</name>
+        </property>
+      </activation>
+      <properties>
+        <jacoco.skip>true</jacoco.skip>
+      </properties>
+    </profile>
+
     <!-- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - Integration testing profiles -->
     <profile>
       <!-- runs all the IT agains the default fixture. See <properties> section -->

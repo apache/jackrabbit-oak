@@ -29,10 +29,12 @@ import org.apache.jackrabbit.oak.commons.UUIDUtils;
 import org.apache.jackrabbit.oak.plugins.memory.MemoryNodeStore;
 import org.apache.jackrabbit.oak.plugins.memory.PropertyStates;
 import org.apache.jackrabbit.oak.plugins.tree.TreeUtil;
+import org.apache.jackrabbit.oak.security.user.monitor.UserMonitor;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.Validator;
 import org.apache.jackrabbit.oak.spi.security.ConfigurationParameters;
 import org.apache.jackrabbit.oak.spi.security.user.UserConstants;
+import org.apache.jackrabbit.oak.spi.security.user.util.PasswordUtil;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
 import org.apache.jackrabbit.util.Text;
@@ -81,7 +83,7 @@ public class UserValidatorTest extends AbstractSecurityTest implements UserConst
 
     @NotNull
     private UserValidatorProvider createValidatorProvider() {
-        return new UserValidatorProvider(getConfig(), getRootProvider(), getTreeProvider());
+        return new UserValidatorProvider(getConfig(), getRootProvider(), getTreeProvider(), UserMonitor.NOOP);
     }
 
     @NotNull
@@ -217,6 +219,37 @@ public class UserValidatorTest extends AbstractSecurityTest implements UserConst
     }
 
     @Test(expected = CommitFailedException.class)
+    public void addSystemUserPassword() throws Exception {
+        User user = getUserManager(root).createSystemUser("withPw", null);
+        root.commit();
+
+        Tree tree = root.getTree(user.getPath());
+        tree.setProperty(REP_PASSWORD, PasswordUtil.buildPasswordHash("pw"), Type.STRING);
+        try {
+            root.commit();
+        } catch (CommitFailedException e) {
+            assertTrue(e.isConstraintViolation());
+            assertEquals(32, e.getCode());
+            throw e;
+        }
+    }
+
+    @Test(expected = CommitFailedException.class)
+    public void addSystemUserPasswordNode() throws Exception {
+        User user = getUserManager(root).createSystemUser("withPwNode", null);
+        root.commit();
+
+        TreeUtil.addChild(root.getTree(user.getPath()), REP_PWD, NT_REP_PASSWORD);
+        try {
+            root.commit();
+        } catch (CommitFailedException e) {
+            assertTrue(e.isConstraintViolation());
+            assertEquals(33, e.getCode());
+            throw e;
+        }
+    }
+
+    @Test(expected = CommitFailedException.class)
     public void changeUUID() throws Exception {
         assertChangeProperty(JcrConstants.JCR_UUID, UUID.randomUUID().toString(), 23);
     }
@@ -248,7 +281,7 @@ public class UserValidatorTest extends AbstractSecurityTest implements UserConst
         Tree beforeTree = when(mock(Tree.class).getProperty(JCR_PRIMARYTYPE)).thenReturn(PropertyStates.createProperty(JCR_PRIMARYTYPE, NT_UNSTRUCTURED, Type.NAME)).getMock();
         Tree afterTree = root.getTree(userPath);
 
-        UserValidator uv = new UserValidator(beforeTree, afterTree, new UserValidatorProvider(ConfigurationParameters.EMPTY, getRootProvider(), getTreeProvider()));
+        UserValidator uv = new UserValidator(beforeTree, afterTree, new UserValidatorProvider(ConfigurationParameters.EMPTY, getRootProvider(), getTreeProvider(), UserMonitor.NOOP));
         PropertyState plainTextAfter = PropertyStates.createProperty(REP_PASSWORD, "pw");
         uv.propertyChanged(afterTree.getProperty(REP_PASSWORD), plainTextAfter);
     }

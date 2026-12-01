@@ -31,7 +31,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.api.jmx.CacheStatsMBean;
-import org.apache.jackrabbit.oak.commons.Buffer;
+import java.nio.ByteBuffer;
 import org.apache.jackrabbit.oak.commons.conditions.Validate;
 import org.apache.jackrabbit.oak.commons.pio.Closer;
 import org.apache.jackrabbit.oak.segment.CachingSegmentReader;
@@ -47,6 +47,7 @@ import org.apache.jackrabbit.oak.segment.SegmentIdFactory;
 import org.apache.jackrabbit.oak.segment.SegmentIdProvider;
 import org.apache.jackrabbit.oak.segment.SegmentNodeState;
 import org.apache.jackrabbit.oak.segment.SegmentNotFoundException;
+import org.apache.jackrabbit.oak.segment.spi.SegmentReadInterruptedException;
 import org.apache.jackrabbit.oak.segment.SegmentReader;
 import org.apache.jackrabbit.oak.segment.SegmentStore;
 import org.apache.jackrabbit.oak.segment.SegmentTracker;
@@ -179,6 +180,12 @@ public abstract class AbstractFileStore implements SegmentStore, Closeable {
     }
 
     static SegmentNotFoundException asSegmentNotFoundException(Exception e, SegmentId id) {
+        if (e instanceof SegmentReadInterruptedException) {
+            throw (SegmentReadInterruptedException) e;
+        }
+        if (e.getCause() instanceof SegmentReadInterruptedException) {
+            throw (SegmentReadInterruptedException) e.getCause();
+        }
         if (e.getCause() instanceof SegmentNotFoundException) {
             return (SegmentNotFoundException) e.getCause();
         }
@@ -253,7 +260,7 @@ public abstract class AbstractFileStore implements SegmentStore, Closeable {
     private void writeSegment(UUID id, byte[] data, EntryRecovery w) throws IOException {
         long msb = id.getMostSignificantBits();
         long lsb = id.getLeastSignificantBits();
-        Buffer buffer = Buffer.wrap(data);
+        ByteBuffer buffer = ByteBuffer.wrap(data);
         GCGeneration generation = SegmentId.isDataSegmentId(lsb)
                 ? Segment.getGcGeneration(newSegmentData(buffer), id)
                 : GCGeneration.NULL;
@@ -339,7 +346,7 @@ public abstract class AbstractFileStore implements SegmentStore, Closeable {
     }
 
     Segment readSegmentUncached(SegmentId id) {
-        Buffer buffer;
+        ByteBuffer buffer;
         if (persistentCache != null) {
             buffer = persistentCache.readSegment(id.getMostSignificantBits(), id.getLeastSignificantBits(),
                     () -> getTarFiles().readSegment(id.getMostSignificantBits(), id.getLeastSignificantBits()));

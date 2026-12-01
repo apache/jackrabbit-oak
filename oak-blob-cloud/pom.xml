@@ -30,6 +30,13 @@
     <name>Oak Cloud Blob Store</name>
     <packaging>bundle</packaging>
 
+    <properties>
+        <!-- enable execution of jacoco and set minimal line coverage -->
+        <skip.coverage>false</skip.coverage>
+        <minimum.line.coverage>0.35</minimum.line.coverage>
+        <minimum.branch.coverage>0.35</minimum.branch.coverage>
+    </properties>
+
     <build>
         <plugins>
             <plugin>
@@ -45,7 +52,6 @@
                             org.apache.commons.lang3.*;version="[3.17,4)",
 
                             <!-- Jackrabbit/Oak -->
-                            org.apache.jackrabbit.core.data,
                             org.apache.jackrabbit.oak.cache.api,
                             org.apache.jackrabbit.oak.commons.*,
                             org.apache.jackrabbit.oak.plugins.blob.*,
@@ -58,6 +64,8 @@
 
                             <!-- SLF4J -->
                             org.slf4j;version="[1.7,2)",
+                            <!-- Embedded AWS SDK uses the Level API shared by both generations. -->
+                            org.slf4j.event;version="[1.7,3)",
 
                             <!-- AWS SDK CRT (truly optional - only needed for CRT HTTP client) -->
                             software.amazon.awssdk.crt;resolution:=optional,
@@ -72,6 +80,11 @@
 
                             <!-- Reactive Streams (embedded, don't import) -->
                             !org.reactivestreams,
+
+                            <!-- Truly optional: not used by AWS SDK Java client -->
+                            kotlin;resolution:=optional,
+                            kotlin.*;resolution:=optional,
+                            scala.*;resolution:=optional,
 
                             <!-- Import everything else -->
                             *

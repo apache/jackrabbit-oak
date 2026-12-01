@@ -16,24 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-package org.apache.jackrabbit.oak.plugins.index.lucene;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+package org.apache.jackrabbit.oak.plugins.index.luceneNg.directory;
 
-public class FacetTestHelper {
-    private static final Logger LOG = LoggerFactory.getLogger(FacetTestHelper.class);
-
-    public static void sleep(int timeInMillis) {
-        try {
-            if (timeInMillis > 0) {
-                LOG.info("Sleep time set to:" + timeInMillis + " ms");
-                Thread.sleep(timeInMillis);
-            }
-        } catch (InterruptedException e) {
-            LOG.error("Exception while thread sleep", e);
-            throw new RuntimeException(e);
-        }
+public class IndexCopierClosedException extends RuntimeException{
+    public IndexCopierClosedException(String message) {
+        super(message);
     }
-
 }
