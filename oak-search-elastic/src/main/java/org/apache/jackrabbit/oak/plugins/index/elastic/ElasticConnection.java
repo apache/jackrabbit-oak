@@ -97,6 +97,11 @@ public class ElasticConnection implements Closeable {
     static final String PROP_RESPONSE_THREAD_POOL_SIZE = "oak.elastic.searchResponseThreadPoolSize";
     private static final int DEFAULT_RESPONSE_THREAD_POOL_SIZE =
             Math.min(32, Math.max(4, Runtime.getRuntime().availableProcessors() * 2));
+    /**
+     * System property controlling HTTP request/response compression for Elastic REST calls.
+     * Defaults to enabled.
+     */
+    static final String PROP_HTTP_COMPRESSION_ENABLED = "oak.elastic.httpCompressionEnabled";
 
     private final String indexPrefix;
     private final String scheme;
@@ -163,6 +168,7 @@ public class ElasticConnection implements Closeable {
                         builder.setConnectionManagerCallback(connManager ->
                                 connManager.setDefaultTlsConfig(HTTP1_TLS_CONFIG));
                     }
+                    builder.setCompressionEnabled(isHttpCompressionEnabled());
 
                     Rest5Client httpClient = builder.build();
 
@@ -221,6 +227,10 @@ public class ElasticConnection implements Closeable {
         executor.setKeepAliveTime(60, TimeUnit.SECONDS);
         executor.allowCoreThreadTimeOut(true);
         return executor;
+    }
+
+    static boolean isHttpCompressionEnabled() {
+        return Boolean.parseBoolean(System.getProperty(PROP_HTTP_COMPRESSION_ENABLED, Boolean.TRUE.toString()));
     }
 
     private static class ResponseThreadFactory implements ThreadFactory {
