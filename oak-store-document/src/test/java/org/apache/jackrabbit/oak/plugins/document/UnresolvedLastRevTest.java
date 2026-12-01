@@ -47,6 +47,9 @@ public class UnresolvedLastRevTest extends UnresolvedLastRevTestBase {
 
     private static final String SEGMENT_NAME = PathUtils.getName(SEGMENT);
 
+    /** Small update limit, which makes the writer persist changes in a branch. */
+    private static final int BRANCH_UPDATE_LIMIT = 10;
+
     /**
      * Same shape as the production incident: {@code :data} was created by a
      * different cluster node than the one running the async indexer.
@@ -140,6 +143,37 @@ public class UnresolvedLastRevTest extends UnresolvedLastRevTestBase {
         assertNull(data.getLastRevision().getRevision(writer.getClusterId()));
         assertFalse(readerState(SEGMENT).exists());
         assertThat(data.getChildNodeNames(), not(hasItem(SEGMENT_NAME)));
+
+        readerCatchesUp();
+        assertTrue(readerState(SEGMENT).exists());
+    }
+
+    /**
+     * The reader sees the most recent change of the writer on {@code :data}
+     * as an unmerged branch commit, because its commit root document is not
+     * yet up-to-date. Older changes of the writer were split off.
+     */
+    @Test
+    public void childVisibleWhenBranchCommitAppearsUnmerged() throws Exception {
+        createNodeStores(null, BRANCH_UPDATE_LIMIT);
+        prepare(reader);
+        mergeBranchAndSplitUnseenByReader();
+
+        DocumentNodeState parent = (DocumentNodeState) readerState(PathUtils.getParentPath(DATA));
+        DocumentNodeState data = (DocumentNodeState) readerState(DATA);
+        int writerId = writer.getClusterId();
+        assertEquals(parent.getLastRevision().getRevision(writerId),
+                data.getLastRevision().getRevision(writerId));
+        assertTrue(readerState(SEGMENT).exists());
+    }
+
+    @Test
+    public void legacyHidesChildWhenBranchCommitAppearsUnmerged() throws Exception {
+        createNodeStores(createFeature(true), BRANCH_UPDATE_LIMIT);
+        prepare(reader);
+        mergeBranchAndSplitUnseenByReader();
+
+        assertFalse(readerState(SEGMENT).exists());
 
         readerCatchesUp();
         assertTrue(readerState(SEGMENT).exists());

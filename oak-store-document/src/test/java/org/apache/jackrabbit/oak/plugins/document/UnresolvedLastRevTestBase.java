@@ -35,6 +35,7 @@ import org.junit.Rule;
 import static org.apache.jackrabbit.oak.plugins.document.Collection.NODES;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -95,9 +96,14 @@ public abstract class UnresolvedLastRevTestBase {
     }
 
     void createNodeStores(Feature readerLegacyFeature) {
+        createNodeStores(readerLegacyFeature, DocumentNodeStoreBuilder.UPDATE_LIMIT);
+    }
+
+    void createNodeStores(Feature readerLegacyFeature, int writerUpdateLimit) {
         store = new MemoryDocumentStore();
         readerStore = new StaleCommitRootDocumentStore(store);
-        writer = newBuilder(1).setDocumentStore(store).getNodeStore();
+        writer = newBuilder(1).setUpdateLimit(writerUpdateLimit)
+                .setDocumentStore(store).getNodeStore();
         reader = newBuilder(2).setDocumentStore(readerStore)
                 .setLegacyUnresolvedLastRevFeature(readerLegacyFeature).getNodeStore();
     }
@@ -139,6 +145,49 @@ public abstract class UnresolvedLastRevTestBase {
     Revision commitAndSplitUnseenByReader() throws Exception {
         readerStore.freezeCommitRoot();
         writerCommit(b -> {});
+        Revision unseen = splitData();
+        assertNull(staleCommitRoot().getLocalRevisions().get(unseen));
+        return unseen;
+    }
+
+    /**
+     * The writer changes {@code :data} in a persisted branch. The reader sees
+     * the branch commit as not merged and still does so after the writer
+     * merged the branch and split {@code :data}.
+     *
+     * @return the revision of the branch commit on {@code :data}.
+     */
+    Revision mergeBranchAndSplitUnseenByReader() throws Exception {
+        int n = ++listingCounter;
+        NodeBuilder builder = writer.getRoot().builder();
+        child(builder, DATA).setProperty(DIR_LISTING, "[" + n + "]");
+        builder.child(":async").setProperty("lucene", "r" + n);
+        // exceed the update limit to persist the changes in a branch. The
+        // first purge keeps changes in memory, the next one persists them
+        for (int i = 0; i < 3 * writer.getUpdateLimit(); i++) {
+            builder.child("tmp").child("n" + i);
+        }
+        readerStore.freezeCommitRoot();
+        writer.merge(builder, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+        Revision unseen = splitData();
+        assertTrue(store.find(NODES, DATA_ID).getLocalBranchCommits().contains(unseen));
+        String staleCommitValue = staleCommitRoot().getLocalRevisions().get(unseen);
+        assertNotNull(staleCommitValue);
+        assertFalse(Utils.isCommitted(staleCommitValue));
+        return unseen;
+    }
+
+    private NodeDocument staleCommitRoot() {
+        return readerStore.find(NODES, Utils.getIdFromPath(PathUtils.ROOT_PATH));
+    }
+
+    /**
+     * Splits {@code :data} with the writer.
+     *
+     * @return the most recent change of the writer on {@code :data}, which is
+     *      the only one remaining in the main document.
+     */
+    private Revision splitData() {
         NodeDocument doc = store.find(NODES, DATA_ID);
         Revision unseen = doc.getLocalMap(DIR_LISTING).firstKey();
         for (UpdateOp op : SplitOperations.forDocument(doc, writer,
@@ -153,8 +202,6 @@ public abstract class UnresolvedLastRevTestBase {
         assertEquals(1, listing.keySet().stream()
                 .filter(r -> r.getClusterId() == writer.getClusterId()).count());
         assertFalse(doc.getPreviousRanges().isEmpty());
-        NodeDocument staleRoot = readerStore.find(NODES, Utils.getIdFromPath(PathUtils.ROOT_PATH));
-        assertNull(staleRoot.getLocalRevisions().get(unseen));
         assertTrue(Utils.isCommitted(writer.getCommitValue(unseen, doc)));
         return unseen;
     }
