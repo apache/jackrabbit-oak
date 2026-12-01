@@ -77,6 +77,14 @@ To use these values exclusively for influencing relevance without affecting matc
   can be changed by `suggestUpdateFrequencyMinutes` property in suggestion node under the index definition node.
   In Elastic indexes, there is no such delay and thus no need for the above config property. This is an improvement in ES over lucene.
 
+### HTTP compression
+
+Oak requests gzip-compressed Elasticsearch responses by default. Request bodies are sent uncompressed.
+Set `-Doak.elastic.httpRequestCompressionEnabled=true` to opt into gzip request compression.
+Set `-Doak.elastic.httpCompressionEnabled=false` to disable gzip in both directions. This setting
+takes precedence over the request option. These JVM properties are read when the HTTP transport is
+created. Restart with the desired options to apply them to existing deployments.
+
 ### Inference
 
 Inference uses the shared configuration under `/oak:index/:inferenceConfig` (or the configured
