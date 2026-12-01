@@ -22,12 +22,14 @@ package org.apache.jackrabbit.oak.segment.tool;
 import static org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions.defaultGCOptions;
 import static org.apache.jackrabbit.oak.segment.file.FileStoreBuilder.fileStoreBuilder;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Files;
 import java.util.UUID;
 
 import org.apache.jackrabbit.oak.segment.SegmentNodeBuilder;
@@ -142,6 +144,16 @@ public class GcJournalCheckTest {
 
         assertEquals(GcJournalCheck.INCONSISTENT, check(storeDir));
         assertTrue(err.toString().contains("Latest journal.log revision not-a-record-id is not accessible: invalid record id"));
+    }
+
+    @Test
+    public void unreadableGcLogIsInconsistent() throws Exception {
+        writeAndCompact(false, false);
+        Files.write(new File(storeDir, "gc.log").toPath(), new byte[] {(byte) 0xFF, '\n'});
+
+        assertEquals(GcJournalCheck.INCONSISTENT, check(storeDir));
+        assertTrue(err.toString().contains("gc.log is not readable"));
+        assertFalse(out.toString().contains("nothing to check"));
     }
 
     private int check(File path) {

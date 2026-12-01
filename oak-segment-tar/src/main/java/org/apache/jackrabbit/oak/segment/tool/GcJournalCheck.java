@@ -38,6 +38,7 @@ import org.apache.jackrabbit.oak.segment.file.JournalReader;
 import org.apache.jackrabbit.oak.segment.file.ReadOnlyFileStore;
 import org.apache.jackrabbit.oak.segment.file.tar.TarPersistence;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
+import org.apache.jackrabbit.oak.segment.spi.persistence.GCJournalFile;
 
 /**
  * Read-only sanity check for {@code gc.log}. Verifies that its latest entry is
@@ -131,9 +132,17 @@ public class GcJournalCheck {
                 head.getGeneration(), head.getFullGeneration());
 
             print("\nChecking gc.log");
-            GCJournal gcJournal = new GCJournal(new TarPersistence(path).getGCJournalFile());
+            GCJournalFile gcJournalFile = new TarPersistence(path).getGCJournalFile();
+            boolean empty;
+            try {
+                // GCJournal swallows read errors, which would make an unreadable gc.log look empty.
+                empty = gcJournalFile.readLines().isEmpty();
+            } catch (IOException e) {
+                printError("gc.log is not readable: {0}", e.getMessage());
+                return INCONSISTENT;
+            }
 
-            if (gcJournal.readAll().isEmpty()) {
+            if (empty) {
                 // Any generation above zero was produced by a compaction, which should have been journaled.
                 if (head.getGeneration() == 0 && head.getFullGeneration() == 0) {
                     print("No entries found and the store was never compacted, nothing to check");
@@ -144,7 +153,7 @@ public class GcJournalCheck {
                 return INCONSISTENT;
             }
 
-            GCJournalEntry latest = gcJournal.read();
+            GCJournalEntry latest = new GCJournal(gcJournalFile).read();
             GCGeneration journal = latest.getGcGeneration();
             print("Latest entry is at generation {0}, full generation {1}, root {2} from {3}",
                 journal.getGeneration(), journal.getFullGeneration(), latest.getRoot(), timestampToString(latest.getTs()));
