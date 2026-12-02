@@ -34,7 +34,7 @@ import java.util.UUID;
  * to a background pool.
  */
 public class PersistentDiskCacheV2Sync extends AbstractPersistentDiskCacheV2 {
-    public static final String NAME = "Segment Disk Cache (Sync)";
+    public static final String NAME = "Segment Disk Cache - V2 Sync";
 
     public PersistentDiskCacheV2Sync(Path directory, int cacheMaxSizeMB, DiskCacheIOMonitor diskCacheIOMonitor) throws IOException {
         super(directory, cacheMaxSizeMB, diskCacheIOMonitor, NAME);

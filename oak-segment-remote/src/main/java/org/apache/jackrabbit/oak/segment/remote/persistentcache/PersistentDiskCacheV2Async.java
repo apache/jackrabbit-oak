@@ -60,7 +60,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * the preemptive flush threshold, below its hard capacity. Pending buffers remain readable throughout.
  */
 public class PersistentDiskCacheV2Async extends AbstractPersistentDiskCacheV2 {
-    public static final String NAME = "Segment Disk Cache";
+    public static final String NAME = "Segment Disk Cache - V2 Async";
 
     private static final Logger LOG = LoggerFactory.getLogger(PersistentDiskCacheV2Async.class);
 
