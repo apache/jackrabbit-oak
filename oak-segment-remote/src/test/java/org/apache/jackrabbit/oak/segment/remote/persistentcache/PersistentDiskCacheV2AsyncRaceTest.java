@@ -183,11 +183,8 @@ public class PersistentDiskCacheV2AsyncRaceTest {
     }
 
     /**
-     * Regression test for the supersession-after-eviction race. With real disk writes, A's file must remain
-     * on disk after B's write completes — the underlying file open mode must be idempotent so B can overwrite
-     * the file A left behind. Before the fix to use CREATE+TRUNCATE_EXISTING, B's CREATE_NEW would throw
-     * FileAlreadyExistsException and the error-path delete would leave the cache with a phantom entry pointing
-     * at a non-existent file.
+     * Regression test for the supersession-after-eviction race. After A publishes to the final segment path,
+     * B must be able to replace that file and leave a complete segment on disk.
      */
     @Test
     public void testSupersessionLeavesFileOnDiskAfterRealWrites() throws Exception {

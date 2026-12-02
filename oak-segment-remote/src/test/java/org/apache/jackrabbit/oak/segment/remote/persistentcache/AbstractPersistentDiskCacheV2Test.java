@@ -39,6 +39,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -767,38 +768,92 @@ public abstract class AbstractPersistentDiskCacheV2Test {
     public void testShortWritesPublishCompleteSegment() throws Exception {
         UUID id = UUID.randomUUID();
         Path path = segmentPath(cacheDir.toPath(), id);
-        Path tempPath = path.resolveSibling(id + ".tmp");
         ByteBuffer buffer = ByteBuffer.wrap(new byte[] {0, 1, 2, 3, 4, 5, 6, 7});
         buffer.position(1);
         buffer.limit(7);
 
-        try (FileChannel real = FileChannel.open(tempPath, StandardOpenOption.WRITE,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
-             MockedStatic<FileChannel> channels = mockStatic(FileChannel.class)) {
+        try (MockedStatic<FileChannel> channels = mockStatic(FileChannel.class)) {
             FileChannel channel = mock(FileChannel.class);
-            channels.when(() -> FileChannel.open(tempPath, StandardOpenOption.WRITE,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)).thenReturn(channel);
-            when(channel.write(any(ByteBuffer.class))).thenAnswer(invocation -> {
-                assertFalse("segment must not be published during a write", Files.exists(path));
-                ByteBuffer source = invocation.getArgument(0);
-                int limit = source.limit();
-                source.limit(Math.min(limit, source.position() + 2));
-                try {
-                    return real.write(source);
-                } finally {
-                    source.limit(limit);
-                }
+            channels.when(() -> FileChannel.open(any(Path.class), eq(StandardOpenOption.WRITE),
+                    eq(StandardOpenOption.CREATE_NEW))).thenAnswer(open -> {
+                Path tempPath = open.getArgument(0);
+                SeekableByteChannel real = Files.newByteChannel(tempPath, StandardOpenOption.WRITE,
+                        StandardOpenOption.CREATE_NEW);
+                when(channel.write(any(ByteBuffer.class))).thenAnswer(write -> {
+                    assertFalse("segment must not be published during a write", Files.exists(path));
+                    ByteBuffer source = write.getArgument(0);
+                    int limit = source.limit();
+                    source.limit(Math.min(limit, source.position() + 2));
+                    try {
+                        return real.write(source);
+                    } finally {
+                        source.limit(limit);
+                    }
+                });
+                doAnswer(close -> { real.close(); return null; }).when(channel).close();
+                return channel;
             });
-            doAnswer(invocation -> { real.close(); return null; }).when(channel).close();
 
             cache.writeSegmentInternal(id, buffer);
 
             verify(channel, atLeast(3)).write(buffer);
         }
         assertArrayEquals(new byte[] {1, 2, 3, 4, 5, 6}, Files.readAllBytes(path));
-        assertFalse(Files.exists(tempPath));
+        try (var files = Files.list(path.getParent())) {
+            assertEquals(List.of(path), files.toList());
+        }
         assertEquals(0, buffer.position());
         assertEquals(7, buffer.limit());
+    }
+
+    @Test
+    public void testOverlappingWritesOfSameSegmentUseIndependentTempFiles() throws Exception {
+        Path dir = tempFolder.newFolder("overlapping-writes").toPath();
+        UUID id = UUID.randomUUID();
+        Path path = segmentPath(dir, id);
+        byte[] payload = {1, 2, 3, 4};
+        CountDownLatch firstOpened = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicInteger opened = new AtomicInteger();
+        DiskCacheIOMonitor monitor = spy(noopMonitor());
+        doAnswer(invocation -> {
+            if (opened.getAndIncrement() == 0) {
+                firstOpened.countDown();
+                assertTrue("first write was not released", releaseFirst.await(10, TimeUnit.SECONDS));
+            }
+            return null;
+        }).when(monitor).beforeSegmentWrite(path.toFile(), id.getMostSignificantBits(),
+                id.getLeastSignificantBits(), payload.length);
+
+        try (AbstractPersistentDiskCacheV2 monitored = createCache(dir, CACHE_SIZE_MB, monitor)) {
+            ExecutorService writers = Executors.newFixedThreadPool(2);
+            try {
+                Future<?> first = writers.submit(() -> {
+                    monitored.writeSegmentInternal(id, ByteBuffer.wrap(payload));
+                    return null;
+                });
+                assertTrue("first write did not open its temp file", firstOpened.await(5, TimeUnit.SECONDS));
+                Future<?> second = writers.submit(() -> {
+                    monitored.writeSegmentInternal(id, ByteBuffer.wrap(payload));
+                    return null;
+                });
+                second.get(5, TimeUnit.SECONDS);
+                assertArrayEquals(payload, Files.readAllBytes(path));
+                try (var files = Files.list(path.getParent())) {
+                    assertEquals("the first writer still owns its temp file", 2, files.count());
+                }
+
+                releaseFirst.countDown();
+                first.get(5, TimeUnit.SECONDS);
+                assertArrayEquals(payload, Files.readAllBytes(path));
+                try (var files = Files.list(path.getParent())) {
+                    assertEquals(List.of(path), files.toList());
+                }
+            } finally {
+                releaseFirst.countDown();
+                writers.shutdownNow();
+            }
+        }
     }
 
     /**
@@ -981,14 +1036,13 @@ public abstract class AbstractPersistentDiskCacheV2Test {
         UUID id = UUID.randomUUID();
         Path dir = tempFolder.newFolder("failed-open-metrics").toPath();
         Path path = segmentPath(dir, id);
-        Path tempPath = path.resolveSibling(path.getFileName() + ".tmp");
         try (AbstractPersistentDiskCacheV2 monitored = createCache(dir, CACHE_SIZE_MB, metrics.monitor)) {
-            Files.createDirectory(tempPath);
+            Files.delete(path.getParent());
             monitored.writeSegment(id.getMostSignificantBits(), id.getLeastSignificantBits(),
                     createRandomBuffer(1024));
         }
         assertFalse(Files.exists(path));
-        assertFalse(Files.exists(tempPath));
+        assertFalse(Files.exists(path.getParent()));
         metrics.assertNoCompletedWrite();
         verify(metrics.monitor, never()).beforeSegmentWrite(any(File.class), anyLong(), anyLong(), anyInt());
     }
@@ -1006,7 +1060,9 @@ public abstract class AbstractPersistentDiskCacheV2Test {
                     createRandomBuffer(1024));
         }
         assertTrue(Files.isDirectory(path));
-        assertFalse(Files.exists(path.resolveSibling(path.getFileName() + ".tmp")));
+        try (var files = Files.list(path.getParent())) {
+            assertEquals(List.of(path), files.toList());
+        }
         verify(metrics.monitor).beforeSegmentWrite(path.toFile(), id.getMostSignificantBits(),
                 id.getLeastSignificantBits(), 1024);
         metrics.assertNoCompletedWrite();

@@ -47,15 +47,13 @@ public class PersistentDiskCacheV2SyncTest extends AbstractPersistentDiskCacheV2
     /**
      * A disk-write failure inside the loader must not fail the read: the segment was loaded successfully
      * from the backend, so {@code readSegment} must log and return the loaded buffer rather than propagating
-     * the {@code IOException}. The write is forced to fail by planting a directory at the temp write path
-     * ({@code $segmentId.tmp}), so the {@code FileChannel.open(WRITE, CREATE)} in {@code writeSegmentInternal}
-     * cannot create the temp file.
+     * the {@code IOException}. Removing the destination bucket prevents the temp file from being created.
      */
     @Test
     public void testReadReturnsLoadedBufferWhenDiskWriteFails() throws Exception {
         long[] id = randomSegmentId();
         Path path = segmentPath(cacheDir.toPath(), id);
-        Files.createDirectory(path.resolveSibling(path.getFileName() + ".tmp"));
+        Files.delete(path.getParent());
 
         ByteBuffer expected = createRandomBuffer(1024);
         ByteBuffer result = cache.readSegment(id[0], id[1], expected::duplicate);

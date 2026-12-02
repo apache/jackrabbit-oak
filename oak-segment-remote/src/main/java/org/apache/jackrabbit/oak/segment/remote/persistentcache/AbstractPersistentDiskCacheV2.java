@@ -53,6 +53,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -84,6 +85,8 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
     private static final Logger LOG = LoggerFactory.getLogger(AbstractPersistentDiskCacheV2.class);
 
     private static final String TEMP_SUFFIX = ".tmp";
+    // Seed once so a restart is unlikely to reuse the name of a leftover temp file.
+    private static final AtomicLong TEMP_FILE_SEQUENCE = new AtomicLong(ThreadLocalRandom.current().nextLong());
 
     private static final long WRITE_LOG_INTERVAL = 5_000;
     private static final long READ_LOG_INTERVAL = 50_000;
@@ -434,21 +437,21 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
         int segmentBytes = buffer.remaining();
         String filename = segmentId.toString();
         Path bucket = getSegmentBucket(filename);
-        // Keep the temp file in the same bucket as the final file
-        Path tempPath = bucket.resolve(filename + TEMP_SUFFIX);
+        // Each attempt owns its temp file. Keep it in the destination bucket for the atomic move.
+        Path tempPath = bucket.resolve(filename + "-" + TEMP_FILE_SEQUENCE.getAndIncrement() + TEMP_SUFFIX);
         Path finalPath = bucket.resolve(filename);
         File segmentFile = finalPath.toFile();
         long msb = segmentId.getMostSignificantBits();
         long lsb = segmentId.getLeastSignificantBits();
+        boolean tempFileNeedsCleanup = false;
         try {
             // Write to a temp file, then atomic-rename to the final path. This guarantees the final
             // file is either absent or fully written — a JVM crash mid-write leaves the partial bytes
             // at the temp path (cleaned up at the next rehydration since its name is not a valid UUID).
-            // CREATE + TRUNCATE_EXISTING covers the case where a previous crashed run left a stale temp
-            // file at the same path. Segments are immutable per id, so overwriting the final file via
-            // REPLACE_EXISTING is safe.
+            // Segments are immutable per id, so overwriting the final file via REPLACE_EXISTING is safe.
             try (FileChannel channel = FileChannel.open(tempPath, StandardOpenOption.WRITE,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                    StandardOpenOption.CREATE_NEW)) {
+                tempFileNeedsCleanup = true;
                 diskCacheIOMonitor.beforeSegmentWrite(segmentFile, msb, lsb, segmentBytes);
                 while (buffer.hasRemaining()) {
                     channel.write(buffer);
@@ -457,16 +460,18 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
             }
             Files.move(tempPath, finalPath,
                     StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            tempFileNeedsCleanup = false;
             long elapsed = System.nanoTime() - start;
             diskCacheIOMonitor.afterSegmentWrite(segmentFile, msb, lsb, segmentBytes, elapsed);
             writeStats.recordWrite(segmentId, segmentBytes, elapsed);
-        } catch (IOException e) {
-            try {
-                Files.deleteIfExists(tempPath);
-            } catch (IOException i) {
-                LOG.warn("Error while deleting temp segment file {}", tempPath, i);
+        } finally {
+            if (tempFileNeedsCleanup) {
+                try {
+                    Files.deleteIfExists(tempPath);
+                } catch (IOException e) {
+                    LOG.warn("Error while deleting temp segment file {}", tempPath, e);
+                }
             }
-            throw e;
         }
     }
 
