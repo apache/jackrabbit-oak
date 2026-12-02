@@ -18,12 +18,14 @@
  */
 package org.apache.jackrabbit.oak.segment;
 
+import static org.apache.jackrabbit.oak.plugins.memory.EmptyNodeState.EMPTY_NODE;
 import static org.apache.jackrabbit.oak.segment.DefaultSegmentWriterBuilder.defaultSegmentWriterBuilder;
 import static org.apache.jackrabbit.oak.segment.ListRecord.LEVEL_SIZE;
 import static org.apache.jackrabbit.oak.segment.ListRecord.MAX_ELEMENTS;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -40,11 +42,16 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.jackrabbit.oak.api.Blob;
 import org.apache.jackrabbit.oak.plugins.blob.BlobStoreBlob;
+import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.apache.jackrabbit.oak.segment.test.TemporaryBlobStore;
 import org.apache.jackrabbit.oak.segment.test.TemporaryFileStore;
 import org.jetbrains.annotations.NotNull;
@@ -204,6 +211,159 @@ public class DefaultSegmentWriterTest {
         assertEquals(" ", store.fileStore().getReader().readString(space));
         assertEquals("Hello, World!", store.fileStore().getReader().readString(hello));
         assertEquals(builder.toString(), store.fileStore().getReader().readString(large));
+    }
+
+    @Test
+    public void reusesPendingStringsOnlyInSameBuffer() throws IOException {
+        DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared");
+        DefaultSegmentWriter first = builder.build(store.fileStore());
+        DefaultSegmentWriter second = builder.build(store.fileStore());
+
+        RecordId original = first.writeString(HELLO_WORLD);
+        assertEquals(HELLO_WORLD, store.fileStore().getReader().readString(original));
+        assertEquals(original, first.writeString(HELLO_WORLD));
+        RecordId copy = second.writeString(HELLO_WORLD);
+        assertNotEquals(original.getSegmentId(), copy.getSegmentId());
+
+        second.flush();
+        assertEquals(copy, first.writeString(HELLO_WORLD));
+        first.flush();
+    }
+
+    @Test
+    public void pendingCopyDoesNotHideAnAppendedEntry() throws IOException {
+        DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared");
+        DefaultSegmentWriter first = builder.build(store.fileStore());
+        DefaultSegmentWriter second = builder.build(store.fileStore());
+        RecordId original = first.writeString(HELLO_WORLD);
+        RecordId copy = second.writeString(HELLO_WORLD);
+        assertNotEquals(original, copy);
+
+        first.flush();
+        assertEquals(original, second.writeString(HELLO_WORLD));
+        second.flush();
+        assertEquals(copy, first.writeString(HELLO_WORLD));
+    }
+
+    @Test
+    public void sharesCachedRecordsAfterAutomaticBufferRollover() throws IOException {
+        DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared");
+        DefaultSegmentWriter first = builder.build(store.fileStore());
+        DefaultSegmentWriter second = builder.build(store.fileStore());
+        RecordId original = first.writeString(HELLO_WORLD);
+        byte[] block = new byte[Segment.MAX_SEGMENT_SIZE / 2];
+        first.writeBlock(block, 0, block.length);
+        first.writeBlock(block, 0, block.length);
+        assertEquals(original, second.writeString(HELLO_WORLD));
+        first.flush();
+    }
+
+    @Test
+    public void reusesPendingTemplatesOnlyInSameBuffer() throws IOException {
+        DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared");
+        DefaultSegmentWriter first = builder.build(store.fileStore());
+        DefaultSegmentWriter second = builder.build(store.fileStore());
+        SegmentReader reader = store.fileStore().getReader();
+
+        RecordId original = first.writeNode(EMPTY_NODE, null);
+        RecordId originalTemplate = reader.readNode(original).getTemplateId();
+        assertEquals(originalTemplate, reader.readNode(first.writeNode(EMPTY_NODE, null)).getTemplateId());
+        RecordId copy = second.writeNode(EMPTY_NODE, null);
+        RecordId template = reader.readNode(copy).getTemplateId();
+        assertEquals(copy.getSegmentId(), template.getSegmentId());
+        assertNotEquals(originalTemplate, template);
+
+        second.flush();
+        RecordId next = first.writeNode(EMPTY_NODE, null);
+        assertEquals(template, reader.readNode(next).getTemplateId());
+        first.flush();
+    }
+
+    @Test
+    public void reusesPendingNodesOnlyInSameBuffer() throws IOException {
+        SegmentReader reader = store.fileStore().getReader();
+        RecordId sourceId = writer.writeNode(EMPTY_NODE, null);
+        writer.flush();
+        SegmentNodeState source = reader.readNode(sourceId);
+        DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared")
+                .withGeneration(source.getGcGeneration().nextFull());
+        DefaultSegmentWriter first = builder.build(store.fileStore());
+        DefaultSegmentWriter second = builder.build(store.fileStore());
+
+        RecordId rewritten = first.writeNode(source, null);
+        assertEquals(rewritten, first.writeNode(source, null));
+        RecordId copy = second.writeNode(source, null);
+        assertNotEquals(rewritten.getSegmentId(), copy.getSegmentId());
+        assertEquals(source.getStableId(), reader.readNode(copy).getStableId());
+
+        second.flush();
+        assertEquals(copy, first.writeNode(source, null));
+        first.flush();
+    }
+
+    @Test
+    public void threadSpecificPoolLimitsPendingHitsToOneBuffer() throws Exception {
+        DefaultSegmentWriter pooled = defaultSegmentWriterBuilder("test")
+                .withWriterPool(SegmentBufferWriterPool.PoolType.THREAD_SPECIFIC).build(store.fileStore());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            RecordId original = pooled.writeString(HELLO_WORLD);
+            assertEquals(original, pooled.writeString(HELLO_WORLD));
+            RecordId copy = executor.submit(() -> pooled.writeString(HELLO_WORLD)).get(10, TimeUnit.SECONDS);
+            assertNotEquals(original.getSegmentId(), copy.getSegmentId());
+
+            pooled.flush();
+            // Either copy can be appended last when multiple buffers are flushed together.
+            RecordId shared = pooled.writeString(HELLO_WORLD);
+            assertTrue(original.equals(shared) || copy.equals(shared));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void threadSpecificPoolRejectsPendingHitFromDifferentGeneration() throws IOException {
+        AtomicReference<GCGeneration> generation = new AtomicReference<>(GCGeneration.NULL);
+        DefaultSegmentWriter pooled = defaultSegmentWriterBuilder("test").withGeneration(generation::get)
+                .withWriterPool(SegmentBufferWriterPool.PoolType.THREAD_SPECIFIC).build(store.fileStore());
+        RecordId original = pooled.writeString(HELLO_WORLD);
+
+        // The generation number (and cache) stays the same, but the pool uses a different writer.
+        generation.set(generation.get().nextPartial());
+        RecordId copy = pooled.writeString(HELLO_WORLD);
+        assertNotEquals(original.getSegmentId(), copy.getSegmentId());
+        assertEquals(copy, pooled.writeString(HELLO_WORLD));
+        pooled.flush();
+    }
+
+    @Test
+    public void globalPoolRequiresACompletedWrite() throws IOException {
+        DefaultSegmentWriter pooled = defaultSegmentWriterBuilder("test").withWriterPool().build(store.fileStore());
+        RecordId pending = pooled.writeString(HELLO_WORLD);
+        RecordId copy = pooled.writeString(HELLO_WORLD);
+        assertNotEquals(pending, copy);
+        pooled.flush();
+        assertEquals(copy, pooled.writeString(HELLO_WORLD));
+    }
+
+    @Test
+    public void canAllowPendingCacheHits() throws IOException {
+        String property = WriterCacheManager.PREVENT_DEDUPLICATION_FORWARD_REFERENCES;
+        String oldValue = System.setProperty(property, "false");
+        try {
+            DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared");
+            DefaultSegmentWriter first = builder.build(store.fileStore());
+            DefaultSegmentWriter second = builder.build(store.fileStore());
+            RecordId id = first.writeString(HELLO_WORLD);
+            assertEquals(id, second.writeString(HELLO_WORLD));
+            first.flush();
+        } finally {
+            if (oldValue == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, oldValue);
+            }
+        }
     }
 
     @Test
