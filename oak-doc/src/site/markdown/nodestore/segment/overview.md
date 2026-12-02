@@ -845,10 +845,29 @@ The optional `--persistent-cache-path PERSISTENT_CACHE_PATH` argument allows to 
 The optional `--persistent-cache-size-gb <PERSISTENT_CACHE_SIZE_GB>` argument allows to limit the maximum size of the persistent disk cache to `<PERSISTENT_CACHE_SIZE_GB>`. If not specified, the default size will be limited to `50` GB.
 
 
+For an Azure segment store, `--persistent-cache-type` selects `legacy` (the default),
+`sync` (writes cache files on the calling thread), or `async` (queues cache writes
+and serves pending segments from memory). Both V2 modes use weight-based eviction.
+A populated `--persistent-cache-path` must have been created by the selected implementation.
+Use a dedicated directory for V2: on startup it removes regular files whose names are
+not segment IDs, including files left by interrupted writes.
+
+By default, a queued segment becomes eligible for writing after 100 ms or when the
+queue reaches half its capacity, whichever comes first. The async writer drains the queue
+on close. Set `oak.segment.disk.cache.async.write.delay.millis` to `0` to disable the
+delay, or use `oak.segment.disk.cache.async.preemptive.flush.size` to set the number of
+queued entries that triggers early writes.
+
+For deployments using the `org.apache.jackrabbit.oak.segment.remote.RemotePersistentCacheService`
+OSGi configuration, set `diskCacheEnabled` and choose `diskCacheType` (`LEGACY` by
+default, `SYNC`, or `ASYNC`). Use a dedicated `diskCacheDirectory` for V2.
+Redis-only caching is unchanged; when both disk and Redis caching are enabled,
+the disk cache type must be `LEGACY`.
+
 ### <a name="compact"/> Compact
 
 ```
-java -jar oak-run.jar compact [--force] [--mmap] [--tail] [--compactor] [--threads] SOURCE [--target-path DESTINATION] [--persistent-cache-path PERSISTENT_CACHE_PATH] [--persistent-cache-size-gb <PERSISTENT_CACHE_SIZE_GB>]
+java -jar oak-run.jar compact [--force] [--mmap] [--tail] [--compactor] [--threads] SOURCE [--target-path DESTINATION] [--persistent-cache-path PERSISTENT_CACHE_PATH] [--persistent-cache-size-gb <PERSISTENT_CACHE_SIZE_GB>] [--persistent-cache-type legacy|sync|async]
 ```
 
 The `compact` command performs offline compaction of the local/remote Segment Store at `SOURCE`. 
@@ -870,13 +889,17 @@ The optional `--compactor [String]` argument can be used to pick the compactor t
 
 The optional `--threads [Integer]` argument specifies the number of threads to use for compaction. This is only applicable to the *parallel* compactor. If not specified, this defaults to the number of available processors.
 
-In order to speed up offline compaction for remote Segment Stores, three new options were introduced for configuring the destination segment store where compacted archives will be written and also to configure a persistent disk cache for speeding up segments reading during compaction. All three options detailed below **apply only for remote Segment Stores**.
+For offline compaction of an Azure Segment Store, the following options configure the destination and an optional cache for reads from the source.
 
 The required `--target-path DESTINATION` argument allows to specify a destination where compacted segments will be written. `DESTINATION` must be a valid path/uri for the new compacted Segment Store.
 
-The required `--persistent-cache-path PERSISTENT_CACHE_PATH` argument allows to specify the path for the persistent disk cache. `PERSISTENT_CACHE_PATH` must be a valid path.
+The optional `--persistent-cache-path PERSISTENT_CACHE_PATH` argument enables the persistent disk cache for reads from the Azure source store. `PERSISTENT_CACHE_PATH` must be a valid path.
 
 The optional `--persistent-cache-size-gb <PERSISTENT_CACHE_SIZE_GB>` argument allows to limit the maximum size of the persistent disk cache to `<PERSISTENT_CACHE_SIZE_GB>`. If not specified, the default size will be limited to `50` GB.
+
+With an Azure source and `--persistent-cache-path`, `--persistent-cache-type` selects
+`legacy` (the default), `sync`, or `async`, as for [check](#check). When changing
+implementations, use a fresh, dedicated cache directory.
 
 To enable logging during offline compaction a Logback configuration file has to be injected 
 via the `logback.configurationFile` property. In addition the `compaction-progress-log`

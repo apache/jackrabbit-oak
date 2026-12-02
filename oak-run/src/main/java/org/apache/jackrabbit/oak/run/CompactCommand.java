@@ -26,6 +26,7 @@ import org.apache.jackrabbit.oak.segment.azure.tool.AzureCompact;
 import org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions;
 import org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions.CompactorType;
 import org.apache.jackrabbit.oak.segment.aws.tool.AwsCompact;
+import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.apache.jackrabbit.oak.segment.tool.Compact;
 
 class CompactCommand implements Command {
@@ -36,6 +37,10 @@ class CompactCommand implements Command {
 
     @Override
     public void execute(String... args) throws Exception {
+        System.exit(run(args));
+    }
+
+    int run(String... args) throws Exception {
         OptionParser parser = new OptionParser();
         OptionSpec<String> directoryArg = parser.nonOptions(
                 "Path/URI to TAR/remote segment store (required)").ofType(String.class);
@@ -76,6 +81,10 @@ class CompactCommand implements Command {
                 .withRequiredArg()
                 .ofType(Integer.class)
                 .defaultsTo(50);
+        OptionSpec<String> persistentCacheType = parser.accepts("persistent-cache-type",
+                        "Azure disk cache type: legacy (default), sync or async")
+                .withRequiredArg()
+                .defaultsTo("legacy");
         OptionSpec<Integer> garbageThresholdGb = parser.accepts("garbage-threshold-gb", "Minimum amount of garbage in GB (defaults to 0 GB) for "
                         + "compaction to run")
                 .withRequiredArg()
@@ -95,16 +104,23 @@ class CompactCommand implements Command {
         if (path == null) {
             System.err.println("Compact a file store. Usage: compact [path] <options>");
             parser.printHelpOn(System.err);
-            System.exit(-1);
+            return -1;
         }
 
         int code;
 
-        if (path.startsWith("az:")) {
+        boolean azure = path.startsWith("az:");
+        if (options.has(persistentCacheType) && (!azure || !options.has(persistentCachePath))) {
+            System.err.println("--persistent-cache-type requires an Azure store and --persistent-cache-path");
+            parser.printHelpOn(System.err);
+            return -1;
+        }
+
+        if (azure) {
             if (targetPath.value(options) == null) {
                 System.err.println("A destination for the compacted Azure Segment Store needs to be specified");
                 parser.printHelpOn(System.err);
-                System.exit(-1);
+                return -1;
             }
 
             AzureCompact.Builder azureBuilder = AzureCompact.builder()
@@ -115,8 +131,17 @@ class CompactCommand implements Command {
                     .withConcurrency(nThreads.value(options));
 
             if (options.has(persistentCachePath)) {
+                PersistentCacheType cacheType;
+                try {
+                    cacheType = PersistentCacheType.fromString(persistentCacheType.value(options));
+                } catch (IllegalArgumentException e) {
+                    System.err.println("--persistent-cache-type must be legacy, sync or async");
+                    parser.printHelpOn(System.err);
+                    return -1;
+                }
                 azureBuilder.withPersistentCachePath(persistentCachePath.value(options));
                 azureBuilder.withPersistentCacheSizeGb(persistentCacheSizeGb.value(options));
+                azureBuilder.withPersistentCacheType(cacheType);
             }
 
             if (options.has(garbageThresholdGb)) {
@@ -172,7 +197,7 @@ class CompactCommand implements Command {
             code = tarBuilder.build().run();
         }
 
-        System.exit(code);
+        return code;
     }
 
 }

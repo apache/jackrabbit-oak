@@ -45,18 +45,13 @@ import org.apache.jackrabbit.oak.segment.azure.util.Environment;
 import org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions.CompactorType;
 import org.apache.jackrabbit.oak.segment.file.*;
 import org.apache.jackrabbit.oak.segment.file.tar.TarPersistence;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.DiskCacheIOMonitor;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentDiskCache;
 import org.apache.jackrabbit.oak.segment.spi.monitor.FileStoreMonitorAdapter;
 import org.apache.jackrabbit.oak.segment.spi.monitor.IOMonitorAdapter;
 import org.apache.jackrabbit.oak.segment.spi.monitor.RemoteStoreMonitorAdapter;
 import org.apache.jackrabbit.oak.segment.spi.persistence.JournalFile;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentArchiveManager;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentNodeStorePersistence;
-import org.apache.jackrabbit.oak.segment.spi.persistence.persistentcache.CachingPersistence;
-import org.apache.jackrabbit.oak.segment.spi.persistence.persistentcache.PersistentCache;
 
-import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -111,13 +106,6 @@ public class ToolUtils {
                         .setCompactorType(compactorType)
                         .setConcurrency(gcConcurrency))
                 .build();
-    }
-
-    public static SegmentNodeStorePersistence decorateWithCache(SegmentNodeStorePersistence persistence,
-            String persistentCachePath, Integer persistentCacheSize) {
-        PersistentCache persistentCache = new PersistentDiskCache(new File(persistentCachePath),
-                persistentCacheSize * 1024, new DiskCacheIOMonitor(StatisticsProvider.NOOP));
-        return new CachingPersistence(persistentCache, persistence);
     }
 
     public static SegmentNodeStorePersistence newSegmentNodeStorePersistence(SegmentStoreType storeType,
