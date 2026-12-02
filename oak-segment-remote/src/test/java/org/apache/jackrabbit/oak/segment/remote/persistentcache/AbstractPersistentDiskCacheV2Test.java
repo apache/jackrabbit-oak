@@ -34,8 +34,6 @@ import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
@@ -45,6 +43,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -53,6 +53,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -92,8 +93,6 @@ import static org.mockito.Mockito.when;
  * belong in their own test files.
  */
 public abstract class AbstractPersistentDiskCacheV2Test {
-    private static final Logger logger = LoggerFactory.getLogger(AbstractPersistentDiskCacheV2Test.class);
-
     protected static final int CACHE_SIZE_MB = 1;
     private static final Random random = new Random();
 
@@ -207,16 +206,12 @@ public abstract class AbstractPersistentDiskCacheV2Test {
         int segmentsPerThread = 20;
         ExecutorService executor = Executors.newFixedThreadPool(numThreads);
         CountDownLatch startLatch = new CountDownLatch(1);
-        CountDownLatch completionLatch = new CountDownLatch(numThreads);
         ConcurrentMap<String, ByteBuffer> expectedBuffers = new ConcurrentHashMap<>();
-        AtomicInteger errorCount = new AtomicInteger(0);
+        List<Future<?>> workers = new ArrayList<>();
 
-        // Create tasks for concurrent cache access
-        for (int i = 0; i < numThreads; i++) {
-            final int threadId = i;
-            executor.submit(() -> {
-                try {
-                    // Wait for all threads to be ready
+        try {
+            for (int i = 0; i < numThreads; i++) {
+                workers.add(executor.submit(() -> {
                     startLatch.await();
 
                     for (int j = 0; j < segmentsPerThread; j++) {
@@ -238,28 +233,18 @@ public abstract class AbstractPersistentDiskCacheV2Test {
                         });
                         assertNotNull(verifyRead);
                     }
-                } catch (Exception e) {
-                    errorCount.incrementAndGet();
-                    logger.error("Thread {} encountered error", threadId, e);
-                } finally {
-                    completionLatch.countDown();
-                }
-            });
+                    return null;
+                }));
+            }
+            startLatch.countDown();
+            executor.shutdown();
+            assertTrue("Workers did not complete in time", executor.awaitTermination(30, TimeUnit.SECONDS));
+            for (Future<?> worker : workers) {
+                worker.get();
+            }
+        } finally {
+            executor.shutdownNow();
         }
-
-        // Start all threads simultaneously
-        startLatch.countDown();
-
-        // Wait for all threads to complete
-        assertTrue("Threads did not complete in time",
-                completionLatch.await(30, TimeUnit.SECONDS));
-
-        executor.shutdown();
-        assertTrue("Executor did not terminate",
-                executor.awaitTermination(10, TimeUnit.SECONDS));
-
-        // Verify no errors occurred
-        assertEquals("Concurrent access should not produce errors", 0, errorCount.get());
 
         // Wait for async writes to complete (no-op for the sync variant)
         Thread.sleep(500);
@@ -296,6 +281,31 @@ public abstract class AbstractPersistentDiskCacheV2Test {
                         rehydrated.containsSegment(id.getMostSignificantBits(), id.getLeastSignificantBits()));
             }
             assertEquals((long) ids.length * segmentSize, rehydrated.cacheSize());
+        }
+    }
+
+    @Test
+    public void testReadsPersistedSegmentBytesAfterReopen() throws IOException {
+        Path dir = tempFolder.newFolder("reopen").toPath();
+        UUID[] ids = {UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()};
+        byte[][] payloads = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};
+
+        try (AbstractPersistentDiskCacheV2 original = createCache(dir, CACHE_SIZE_MB)) {
+            for (int i = 0; i < ids.length; i++) {
+                UUID id = ids[i];
+                original.writeSegment(id.getMostSignificantBits(), id.getLeastSignificantBits(),
+                        ByteBuffer.wrap(payloads[i]));
+            }
+        }
+
+        try (AbstractPersistentDiskCacheV2 reopened = createCache(dir, CACHE_SIZE_MB)) {
+            for (int i = 0; i < ids.length; i++) {
+                UUID id = ids[i];
+                ByteBuffer actual = reopened.readSegment(id.getMostSignificantBits(), id.getLeastSignificantBits(),
+                        () -> { throw new AssertionError("Loader called for persisted segment " + id); });
+                assertNotNull("Persisted segment " + id, actual);
+                assertBufferEquals(ByteBuffer.wrap(payloads[i]), actual);
+            }
         }
     }
 
