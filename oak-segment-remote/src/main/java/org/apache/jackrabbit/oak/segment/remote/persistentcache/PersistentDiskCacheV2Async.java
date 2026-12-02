@@ -175,7 +175,7 @@ public class PersistentDiskCacheV2Async extends AbstractPersistentDiskCacheV2 {
     }
 
     private void maybeWarn(long waitedNanos, long totalWaitNanos) {
-        if (logSilencer.silence(QUEUE_SATURATION_LOG_KEY)) {
+        if (isLogSilenced(QUEUE_SATURATION_LOG_KEY)) {
             return;
         }
         long sinceStartNanos = System.nanoTime() - startNanos;

@@ -108,7 +108,7 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
     private final WriteStatsRecorder writeStats = new WriteStatsRecorder();
     private final ReadStatsRecorder readStats = new ReadStatsRecorder();
 
-    protected final LogSilencer logSilencer = new LogSilencer(10_000, 32);
+    private final LogSilencer logSilencer = new LogSilencer(10_000, 32);
 
     protected AbstractPersistentDiskCacheV2(Path directory, int cacheMaxSizeMB, DiskCacheIOMonitor diskCacheIOMonitor,
                                             String name) throws IOException {
@@ -487,6 +487,10 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
         return directory.resolve(segmentId.substring(0, 2));
     }
 
+    protected final boolean isLogSilenced(String key) {
+        return logSilencer.silence(key);
+    }
+
     /**
      * Logs a disk-cache write failure at WARN, throttled per failure type. A failed cache write is non-fatal:
      * the segment was loaded from the backend and returned to the caller; only durability is lost, and cache
@@ -495,7 +499,7 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
      * stream rather than one line per segment.
      */
     protected final void logWriteFailure(UUID segmentId, Throwable cause) {
-        if (!logSilencer.silence(cause.getClass().getName())) {
+        if (!isLogSilenced(cause.getClass().getName())) {
             LOG.warn("Could not persist segment {} to disk cache; it will be re-fetched on next access{}",
                     segmentId, LogSilencer.SILENCING_POSTFIX, cause);
         }
