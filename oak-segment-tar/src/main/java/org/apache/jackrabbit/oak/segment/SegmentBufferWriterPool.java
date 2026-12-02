@@ -160,6 +160,14 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
             }
         }
 
+        @Override
+        public boolean canReferenceInFlightSegment(@NotNull SegmentId id, @NotNull GCGeneration generation) {
+            // Flush appends a segment before replacing it or removing its writer,
+            // so a stale match still references a segment that precedes subsequent writes.
+            SegmentBufferWriter writer = writers.get(new SimpleImmutableEntry<>(currentThread().getId(), generation));
+            return writer != null && writer.canReferenceInFlightSegment(id, generation);
+        }
+
         @NotNull
         private SegmentBufferWriter getWriter(long threadId, @NotNull GCGeneration gcGeneration) {
             SimpleImmutableEntry<?,?> key = new SimpleImmutableEntry<>(threadId, gcGeneration);

@@ -32,6 +32,7 @@ import java.util.function.Supplier;
 import org.apache.jackrabbit.oak.api.jmx.CacheStatsMBean;
 import org.apache.jackrabbit.oak.cache.api.CacheStatsSnapshot;
 import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
+import org.apache.jackrabbit.oak.commons.properties.SystemPropertySupplier;
 import org.apache.jackrabbit.oak.segment.file.PriorityCache;
 import org.apache.jackrabbit.oak.stats.CounterStats;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
@@ -48,6 +49,26 @@ import org.jetbrains.annotations.Nullable;
  * avoids records old generations being reused.
  */
 public abstract class WriterCacheManager {
+
+    static final String PREVENT_DEDUPLICATION_FORWARD_REFERENCES =
+            "oak.segmentNodeStore.preventDeduplicationForwardReferences";
+
+    @Nullable
+    private final PendingSegmentTracker pendingSegments;
+
+    public WriterCacheManager() {
+        this(SystemPropertySupplier.create(PREVENT_DEDUPLICATION_FORWARD_REFERENCES, true).get()
+                ? new PendingSegmentTracker() : null);
+    }
+
+    private WriterCacheManager(@Nullable PendingSegmentTracker pendingSegments) {
+        this.pendingSegments = pendingSegments;
+    }
+
+    @Nullable
+    final PendingSegmentTracker pendingSegments() {
+        return pendingSegments;
+    }
 
     /**
      * Default size of the string cache, used as default for OSGi config.
@@ -104,6 +125,28 @@ public abstract class WriterCacheManager {
      */
     @NotNull
     public abstract Cache<String, RecordId> getNodeCache(int generation);
+
+    Cache<String, RecordId> getStringCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+        return stagingCache(getStringCache(generation), PendingSegmentTracker.Kind.STRING, canReusePending);
+    }
+
+    Cache<Template, RecordId> getTemplateCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+        return stagingCache(getTemplateCache(generation), PendingSegmentTracker.Kind.TEMPLATE, canReusePending);
+    }
+
+    Cache<String, RecordId> getNodeCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+        return stagingCache(getNodeCache(generation), PendingSegmentTracker.Kind.NODE, canReusePending);
+    }
+
+    private <K> Cache<K, RecordId> stagingCache(@NotNull Cache<K, RecordId> cache,
+                                               @NotNull PendingSegmentTracker.Kind kind,
+                                               @Nullable Predicate<SegmentId> canReusePending) {
+        if (pendingSegments == null || canReusePending == null
+                || (cache instanceof RecordCache<?> records && !records.isEnabled())) {
+            return cache;
+        }
+        return pendingSegments.stagingCache(cache, kind, canReusePending);
+    }
 
     /**
      * Enable access statistics for this cache. The instance returned by from
@@ -167,7 +210,9 @@ public abstract class WriterCacheManager {
         private final RecordCache<String> stringCache = newRecordCache(0);
         private final RecordCache<Template> templateCache = newRecordCache(0);
 
-        private Empty() {}
+        private Empty() {
+            super(null);
+        }
 
         /**
          * @return  empty cache of size 0
@@ -402,6 +447,10 @@ public abstract class WriterCacheManager {
          * @param generations
          */
         protected final void evictCaches(Predicate<Integer> generations) {
+            PendingSegmentTracker pending = pendingSegments();
+            if (pending != null) {
+                pending.evict(generations);
+            }
             stringCaches.evictGenerations(generations);
             templateCaches.evictGenerations(generations);
             nodeCache().purgeGenerations(generations);
@@ -450,6 +499,7 @@ public abstract class WriterCacheManager {
                 @NotNull String name,
                 @NotNull StatisticsProvider statisticsProvider,
                 @NotNull WriterCacheManager delegate) {
+            super(delegate.pendingSegments);
             this.delegate = delegate;
             this.stringAccessCount = statisticsProvider.getCounterStats(
                     "oak.segment.string-deduplication-cache-" + name + ".access-count", StatsOptions.DEFAULT);
@@ -475,7 +525,12 @@ public abstract class WriterCacheManager {
         @NotNull
         @Override
         public Cache<String, RecordId> getStringCache(int generation) {
-            return new CacheAccessTracker<>(delegate.getStringCache(generation),
+            return getStringCache(generation, null);
+        }
+
+        @Override
+        Cache<String, RecordId> getStringCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+            return new CacheAccessTracker<>(delegate.getStringCache(generation, canReusePending),
                     stringAccessCount, stringMissCount);
         }
 
@@ -489,7 +544,12 @@ public abstract class WriterCacheManager {
         @NotNull
         @Override
         public Cache<Template, RecordId> getTemplateCache(int generation) {
-            return new CacheAccessTracker<>(delegate.getTemplateCache(generation),
+            return getTemplateCache(generation, null);
+        }
+
+        @Override
+        Cache<Template, RecordId> getTemplateCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+            return new CacheAccessTracker<>(delegate.getTemplateCache(generation, canReusePending),
                     templateAccessCount, templateMissCount);
         }
 
@@ -503,7 +563,12 @@ public abstract class WriterCacheManager {
         @NotNull
         @Override
         public Cache<String, RecordId> getNodeCache(int generation) {
-            return new CacheAccessTracker<>(delegate.getNodeCache(generation),
+            return getNodeCache(generation, null);
+        }
+
+        @Override
+        Cache<String, RecordId> getNodeCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+            return new CacheAccessTracker<>(delegate.getNodeCache(generation, canReusePending),
                     nodeAccessCount, nodeMissCount);
         }
     }
