@@ -18,8 +18,10 @@
 package org.apache.jackrabbit.oak.segment.remote.persistentcache;
 
 import java.nio.ByteBuffer;
+import org.apache.jackrabbit.oak.segment.spi.SegmentReadInterruptedException;
 
 import java.io.IOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Path;
 import java.util.UUID;
 
@@ -27,7 +29,8 @@ import java.util.UUID;
  * Synchronous-writer variant of {@link AbstractPersistentDiskCacheV2}. Inside the cache-miss loader, the loaded
  * buffer is written to disk synchronously before the loader returns. If the write succeeds, the file exists
  * before the cache entry is published, so this variant has no pending-writes buffer or orphan-cleanup logic.
- * If the write fails, the caller still receives the segment loaded from the backend.
+ * If the write fails with an I/O error other than interruption, the caller still receives the segment
+ * loaded from the backend.
  * <p>
  * The disk write happens inside {@code cache.get(key, loader)}, so the cache holds the loader lock for the
  * duration of the write. For high-concurrency cold starts, {@link PersistentDiskCacheV2Async} moves that write
@@ -45,6 +48,9 @@ public class PersistentDiskCacheV2Sync extends AbstractPersistentDiskCacheV2 {
     protected void handleLoadedSegment(UUID segmentId, ByteBuffer buffer) {
         try {
             writeSegmentInternal(segmentId, buffer);
+        } catch (ClosedByInterruptException e) {
+            // readSegment clears the flag; the best-effort writeSegment leaves it set for its caller.
+            throw new SegmentReadInterruptedException("Interrupted while writing segment " + segmentId + " to cache", e);
         } catch (IOException e) {
             // The segment was loaded successfully from the backend; only persisting it to the disk cache
             // failed (e.g. the cache volume is full or read-only). Swallow the failure and let the loaded

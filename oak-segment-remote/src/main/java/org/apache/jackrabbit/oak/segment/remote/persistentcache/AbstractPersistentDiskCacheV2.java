@@ -225,10 +225,12 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
         ensureOpen();
         try {
             return readSegmentOrRetry(new UUID(msb, lsb), loader, false);
+        } catch (SegmentReadInterruptedException e) {
+            // Report cancellation through the exception so the interrupt does not poison the next read.
+            Thread.interrupted();
+            throw e;
         } catch (RuntimeException e) {
-            // Don't double-wrap unchecked exceptions — preserves RepositoryNotReachableException,
-            // SegmentReadInterruptedException, and any other RuntimeException thrown by the loader
-            // so callers can do instanceof checks.
+            // Preserve unchecked exceptions from the loader so callers can do instanceof checks.
             throw e;
         } catch (InterruptedException e) {
             // Convert to SegmentReadInterruptedException so the segment store does not misclassify
@@ -560,11 +562,6 @@ public abstract class AbstractPersistentDiskCacheV2 implements PersistentCache, 
             readStats.recordRead(segmentId, size, elapsed);
             return buffer;
         } catch (ClosedByInterruptException e) {
-            // The thread was interrupted during the NIO read, surfacing as ClosedByInterruptException.
-            // Honor the interrupt instead of swallowing it as a cache miss. Clear the flag that NIO
-            // leaves set so it does not poison subsequent reads on this thread, then propagate so the
-            // caller aborts promptly.
-            Thread.interrupted();
             throw new SegmentReadInterruptedException("Interrupted while reading segment " + segmentId + " from cache", e);
         }
     }

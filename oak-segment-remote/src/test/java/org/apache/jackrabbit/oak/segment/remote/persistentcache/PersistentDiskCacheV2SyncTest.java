@@ -18,16 +18,21 @@
 package org.apache.jackrabbit.oak.segment.remote.persistentcache;
 
 import java.nio.ByteBuffer;
+import org.apache.jackrabbit.oak.segment.spi.SegmentReadInterruptedException;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 public class PersistentDiskCacheV2SyncTest extends AbstractPersistentDiskCacheV2Test {
 
@@ -64,6 +69,63 @@ public class PersistentDiskCacheV2SyncTest extends AbstractPersistentDiskCacheV2
         // The write failed before the atomic rename, so no durable cache file should exist for this id.
         assertFalse("no cache file should exist after a failed write",
                 Files.exists(path));
+    }
+
+    @Test
+    public void testInterruptedInlineWriteCancelsReadWithoutPoisoningNextHit() throws Exception {
+        Path dir = tempFolder.newFolder("interrupt-inline-write").toPath();
+        long[] interruptedId = randomSegmentId();
+        long[] cachedId = randomSegmentId();
+        Path interruptedPath = segmentPath(dir, interruptedId);
+        ByteBuffer expected = createRandomBuffer(1024);
+        DiskCacheIOMonitor monitor = interruptBeforeWrite(interruptedPath, interruptedId, expected.remaining());
+
+        try (AbstractPersistentDiskCacheV2 monitored = createCache(dir, CACHE_SIZE_MB, monitor)) {
+            monitored.writeSegment(cachedId[0], cachedId[1], expected);
+
+            SegmentReadInterruptedException failure = assertThrows(SegmentReadInterruptedException.class,
+                    () -> monitored.readSegment(interruptedId[0], interruptedId[1], expected::duplicate));
+            assertTrue(failure.getCause() instanceof ClosedByInterruptException);
+            assertFalse(Thread.currentThread().isInterrupted());
+            assertFalse(monitored.containsSegment(interruptedId[0], interruptedId[1]));
+            assertFalse(Files.exists(interruptedPath));
+            try (var files = Files.list(interruptedPath.getParent())) {
+                assertFalse(files.anyMatch(file -> file.getFileName().toString().endsWith(".tmp")));
+            }
+
+            ByteBuffer hit = monitored.readSegment(cachedId[0], cachedId[1],
+                    () -> { throw new AssertionError("Loader called for cached segment"); });
+            assertNotNull(hit);
+            assertBufferEquals(expected, hit);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    public void testInterruptedBestEffortWritePreservesInterruptFlag() throws IOException {
+        Path dir = tempFolder.newFolder("interrupt-best-effort-write").toPath();
+        long[] id = randomSegmentId();
+        Path path = segmentPath(dir, id);
+        ByteBuffer buffer = createRandomBuffer(1024);
+        DiskCacheIOMonitor monitor = interruptBeforeWrite(path, id, buffer.remaining());
+
+        try (AbstractPersistentDiskCacheV2 monitored = createCache(dir, CACHE_SIZE_MB, monitor)) {
+            monitored.writeSegment(id[0], id[1], buffer);
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertFalse(monitored.containsSegment(id[0], id[1]));
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    private static DiskCacheIOMonitor interruptBeforeWrite(Path path, long[] id, int length) {
+        DiskCacheIOMonitor monitor = spy(noopMonitor());
+        doAnswer(invocation -> {
+            Thread.currentThread().interrupt();
+            return null;
+        }).when(monitor).beforeSegmentWrite(path.toFile(), id[0], id[1], length);
+        return monitor;
     }
 
     // ----- idle-based eviction (GRANITE-69901) -----
