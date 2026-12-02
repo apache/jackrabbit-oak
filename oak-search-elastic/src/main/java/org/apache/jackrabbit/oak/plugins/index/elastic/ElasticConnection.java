@@ -38,7 +38,9 @@ import org.slf4j.LoggerFactory;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -97,6 +99,15 @@ public class ElasticConnection implements Closeable {
     static final String PROP_RESPONSE_THREAD_POOL_SIZE = "oak.elastic.searchResponseThreadPoolSize";
     private static final int DEFAULT_RESPONSE_THREAD_POOL_SIZE =
             Math.min(32, Math.max(4, Runtime.getRuntime().availableProcessors() * 2));
+    /**
+     * Master switch for HTTP gzip on Elastic REST calls. Defaults to enabled.
+     */
+    static final String PROP_HTTP_COMPRESSION_ENABLED = "oak.elastic.httpCompressionEnabled";
+
+    /**
+     * Opts into gzip compression of HTTP request bodies when HTTP gzip is enabled.
+     */
+    static final String PROP_HTTP_REQUEST_COMPRESSION_ENABLED = "oak.elastic.httpRequestCompressionEnabled";
 
     private final String indexPrefix;
     private final String scheme;
@@ -149,12 +160,24 @@ public class ElasticConnection implements Closeable {
             synchronized (this) {
                 if (clients == null) {
                     Rest5ClientBuilder builder = Rest5Client.builder(new HttpHost(scheme, host, port));
+                    boolean compressionEnabled = Boolean.parseBoolean(
+                            System.getProperty(PROP_HTTP_COMPRESSION_ENABLED, "true"));
+                    boolean requestCompressionEnabled = compressionEnabled
+                            && Boolean.getBoolean(PROP_HTTP_REQUEST_COMPRESSION_ENABLED);
+                    List<Header> headers = new ArrayList<>(2);
                     if (apiKeyId != null && !apiKeyId.isEmpty() &&
                             apiKeySecret != null && !apiKeySecret.isEmpty()) {
                         String apiKeyAuth = Base64.getEncoder().encodeToString(
                                 (apiKeyId + ":" + apiKeySecret).getBytes(StandardCharsets.UTF_8)
                         );
-                        builder.setDefaultHeaders(new Header[]{new BasicHeader("Authorization", "ApiKey " + apiKeyAuth)});
+                        headers.add(new BasicHeader("Authorization", "ApiKey " + apiKeyAuth));
+                    }
+                    // REST5 enables gzip in both directions when request compression is enabled.
+                    if (compressionEnabled && !requestCompressionEnabled) {
+                        headers.add(new BasicHeader("Accept-Encoding", "gzip"));
+                    }
+                    if (!headers.isEmpty()) {
+                        builder.setDefaultHeaders(headers.toArray(Header[]::new));
                     }
                     builder.setConnectionConfigCallback(
                             connectConf -> connectConf.setSocketTimeout(Timeout.ofMilliseconds(ES_SOCKET_TIMEOUT))
@@ -163,6 +186,7 @@ public class ElasticConnection implements Closeable {
                         builder.setConnectionManagerCallback(connManager ->
                                 connManager.setDefaultTlsConfig(HTTP1_TLS_CONFIG));
                     }
+                    builder.setCompressionEnabled(requestCompressionEnabled);
 
                     Rest5Client httpClient = builder.build();
 

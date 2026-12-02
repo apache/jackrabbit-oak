@@ -17,26 +17,45 @@
 package org.apache.jackrabbit.oak.plugins.index.elastic;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 import org.junit.After;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.contrib.java.lang.system.RestoreSystemProperties;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch.core.BulkResponse;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.jackrabbit.oak.plugins.index.elastic.internal.ElasticFeatureToggles;
 
 public class ElasticConnectionTest {
+
+    @Rule
+    public final RestoreSystemProperties restoreSystemProperties = new RestoreSystemProperties();
 
     @Test
     public void ft_oak_12234_toggleShouldBeRemoved() {
@@ -179,5 +198,85 @@ public class ElasticConnectionTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    public void bulkRequestsAreUncompressedAndAcceptGzipResponsesByDefault() throws Exception {
+        System.clearProperty(ElasticConnection.PROP_HTTP_COMPRESSION_ENABLED);
+        System.clearProperty(ElasticConnection.PROP_HTTP_REQUEST_COMPRESSION_ENABLED);
+
+        assertBulkCompression(null, List.of("gzip"));
+    }
+
+    @Test
+    public void bulkRequestGzipCanBeEnabled() throws Exception {
+        System.clearProperty(ElasticConnection.PROP_HTTP_COMPRESSION_ENABLED);
+        System.setProperty(ElasticConnection.PROP_HTTP_REQUEST_COMPRESSION_ENABLED, "true");
+
+        assertBulkCompression("gzip", List.of("gzip"));
+    }
+
+    @Test
+    public void disablingHttpCompressionAlsoDisablesRequestGzip() throws Exception {
+        System.setProperty(ElasticConnection.PROP_HTTP_COMPRESSION_ENABLED, "false");
+        System.setProperty(ElasticConnection.PROP_HTTP_REQUEST_COMPRESSION_ENABLED, "true");
+
+        assertBulkCompression(null, null);
+    }
+
+    private static void assertBulkCompression(String contentEncoding, List<String> acceptEncoding) throws Exception {
+        CompletableFuture<BulkWireRequest> captured = new CompletableFuture<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/_bulk", exchange -> handleBulk(exchange, captured));
+        server.start();
+        try (ElasticConnection connection = ElasticConnection.newBuilder()
+                .withIndexPrefix("probe")
+                .withConnectionParameters("http", "127.0.0.1", server.getAddress().getPort())
+                .withApiKeys("id", "secret")
+                .build()) {
+            BulkResponse response = connection.getAsyncClient().bulk(b -> b.operations(op -> op.index(i -> i
+                    .index("probe").document(Map.of("message", "hello"))))).get(10, TimeUnit.SECONDS);
+            BulkWireRequest request = captured.get(10, TimeUnit.SECONDS);
+            assertEquals(contentEncoding, request.contentEncoding());
+            assertEquals(acceptEncoding, request.acceptEncoding());
+            assertEquals("ApiKey aWQ6c2VjcmV0", request.authorization());
+            assertTrue(request.body().contains("\"message\":\"hello\""));
+            assertEquals(1L, response.took());
+            assertFalse(response.errors());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void handleBulk(HttpExchange exchange, CompletableFuture<BulkWireRequest> captured)
+            throws IOException {
+        try (exchange) {
+            String contentEncoding = exchange.getRequestHeaders().getFirst("Content-Encoding");
+            List<String> acceptEncoding = exchange.getRequestHeaders().get("Accept-Encoding");
+            try (InputStream body = "gzip".equals(contentEncoding)
+                    ? new GZIPInputStream(exchange.getRequestBody()) : exchange.getRequestBody()) {
+                captured.complete(new BulkWireRequest(contentEncoding, acceptEncoding,
+                        exchange.getRequestHeaders().getFirst("Authorization"),
+                        new String(body.readAllBytes(), StandardCharsets.UTF_8)));
+            }
+
+            byte[] response = "{\"took\":1,\"errors\":false,\"items\":[]}".getBytes(StandardCharsets.UTF_8);
+            if (acceptEncoding != null && acceptEncoding.contains("gzip")) {
+                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                try (GZIPOutputStream gzip = new GZIPOutputStream(buffer)) {
+                    gzip.write(response);
+                }
+                response = buffer.toByteArray();
+                exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+            }
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("X-Elastic-Product", "Elasticsearch");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+        }
+    }
+
+    private record BulkWireRequest(String contentEncoding, List<String> acceptEncoding, String authorization,
+                                   String body) {
     }
 }
