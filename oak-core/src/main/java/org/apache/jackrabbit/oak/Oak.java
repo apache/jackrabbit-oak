@@ -766,7 +766,7 @@ public class Oak {
 
         initialContent(indexEditors, indexProvider);
 
-        Feature reindexProgress = newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard, true);
+        Feature reindexProgress = newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard);
         closer.register(reindexProgress);
 
         if (asyncTasks != null) {

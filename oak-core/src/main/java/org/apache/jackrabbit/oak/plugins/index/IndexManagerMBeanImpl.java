@@ -86,7 +86,7 @@ public class IndexManagerMBeanImpl extends AnnotatedStandardMBean implements Ind
      * @param store the node store
      * @param indexEditors the index editors of the repository
      * @param feature the feature toggle that enables the index definition audit
-     * @param reindexProgressFeature the feature toggle that enables live reindex monitoring
+     * @param reindexProgressFeature the kill switch that disables live reindex monitoring
      */
     public IndexManagerMBeanImpl(NodeStore store, IndexEditorProvider indexEditors, @Nullable Feature feature,
             @Nullable Feature reindexProgressFeature) {

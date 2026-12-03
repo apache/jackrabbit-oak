@@ -27,7 +27,7 @@ import org.apache.jackrabbit.oak.spi.whiteboard.Whiteboard;
 
 /**
  * A feature toggle to control new functionality. The default state of a feature
- * is {@code false} unless specified at creation, and can be controlled by third party code discovering
+ * is {@code false} and can be controlled by third party code discovering
  * {@link FeatureToggle}s on the {@link Whiteboard}. Every feature is
  * linked to a feature toggle and allows to control the state of the feature
  * toggle via {@link FeatureToggle#setEnabled(boolean)}. Creating a new feature
@@ -60,20 +60,7 @@ public final class Feature implements Closeable {
      * @return the feature toggle.
      */
     public static Feature newFeature(String name, Whiteboard whiteboard) {
-        return newFeature(name, whiteboard, false);
-    }
-
-    /**
-     * Creates a feature with the given initial state and registers its toggle on the whiteboard.
-     * Client code must close the feature when it is no longer used.
-     *
-     * @param name the name of the feature toggle
-     * @param whiteboard the whiteboard where to register the feature toggle
-     * @param enabledByDefault the initial state, before the toggle is explicitly set
-     * @return the feature toggle
-     */
-    public static Feature newFeature(String name, Whiteboard whiteboard, boolean enabledByDefault) {
-        AtomicBoolean value = new AtomicBoolean(enabledByDefault);
+        AtomicBoolean value = new AtomicBoolean();
         FeatureToggle adapter = new FeatureToggle(name, value);
         return new Feature(value, whiteboard.register(
                 FeatureToggle.class, adapter, Collections.emptyMap()));

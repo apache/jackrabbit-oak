@@ -196,7 +196,7 @@ public class AsyncIndexerServiceTest {
             @Override
             public void enter(NodeState before, NodeState after) {
                 visits.incrementAndGet();
-                assertEquals(toggle[0].isEnabled() ? 1 : 0, mbean.getReindexTraversedNodes());
+                assertEquals(toggle[0].isEnabled() ? 0 : 1, mbean.getReindexTraversedNodes());
             }
         };
         context.registerService(IndexEditorProvider.class, editors);
@@ -206,7 +206,7 @@ public class AsyncIndexerServiceTest {
             toggle[0] = context.getService(FeatureToggle.class);
             assertNotNull(toggle[0]);
             assertEquals(IndexUpdateProvider.FT_OAK_12568, toggle[0].getName());
-            assertTrue(toggle[0].isEnabled());
+            assertFalse(toggle[0].isEnabled());
             for (boolean enabled : new boolean[] {false, true, false}) {
                 toggle[0].setEnabled(enabled);
                 NodeBuilder builder = nodeStore.getRoot().builder();

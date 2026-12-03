@@ -39,7 +39,7 @@ public class IndexUpdateProvider implements EditorProvider {
     public static final String FT_OAK_12458 = "FT_OAK-12458";
 
     /**
-     * Feature toggle for live reindex monitoring, enabled by default.
+     * Kill switch for live reindex monitoring: enabling the toggle disables monitoring.
      */
     public static final String FT_OAK_12568 = "FT_OAK-12568";
 
@@ -94,7 +94,7 @@ public class IndexUpdateProvider implements EditorProvider {
 
     /**
      * Associates live reindex progress with this repository for the IndexManager MBean.
-     * Monitoring is controlled by {@link #FT_OAK_12568} and enabled if no feature is supplied.
+     * Monitoring is disabled only when the supplied kill switch {@link #FT_OAK_12568} is enabled.
      */
     public void setReindexProgress(@Nullable NodeStore store, @Nullable Feature feature) {
         this.reindexProgressStore = store;

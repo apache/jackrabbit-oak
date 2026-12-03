@@ -123,7 +123,7 @@ public class AsyncIndexerService {
     public void activate(BundleContext bundleContext, Configuration config) {
         List<AsyncConfig> asyncIndexerConfig = getAsyncConfig(config.asyncConfigs());
         Whiteboard whiteboard = new OsgiWhiteboard(bundleContext);
-        reindexProgressFeature = closer.register(Feature.newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard, true));
+        reindexProgressFeature = closer.register(Feature.newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard));
         indexRegistration = new IndexMBeanRegistration(whiteboard);
         indexEditorProvider.start(whiteboard);
         executor = new WhiteboardExecutor();

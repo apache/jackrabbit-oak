@@ -43,10 +43,12 @@ Metrics describe this repository on the local cluster node; zero does not imply
 that index data has been committed or that no other cluster node is reindexing.
 
 Monitoring is enabled by default, including when no feature toggle is supplied,
-and does not require the index definition audit. Set the runtime feature toggle
-`FT_OAK-12568` to `false` to disable monitoring. The toggle is registered on the
-Whiteboard and controls subsequent reindex traversals; disabling it does not stop
-monitoring a traversal already running. Ignored or deferred reindex requests only
+and does not require the index definition audit. The runtime feature toggle
+`FT_OAK-12568` is a kill switch: set it to `true` to disable monitoring and restore
+legacy behavior. A missing or `false` toggle leaves monitoring enabled. The toggle
+is registered on the Whiteboard and controls subsequent reindex traversals;
+enabling the kill switch does not stop monitoring a traversal already running.
+Ignored or deferred reindex requests only
 contribute if and when an actual reindex traversal starts.
 
 ## Index Management using Oak-Run

@@ -77,7 +77,7 @@ public class ReindexProgressTest {
     private final IndexUpdateProvider provider = new IndexUpdateProvider(editors);
     private final EditorHook hook = new EditorHook(provider);
     private final Whiteboard whiteboard = new DefaultWhiteboard();
-    private final Feature feature = Feature.newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard, true);
+    private final Feature feature = Feature.newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard);
     private final FeatureToggle toggle = WhiteboardUtils.getServices(whiteboard, FeatureToggle.class).get(0);
     private final IndexManagerMBeanImpl mbean = new IndexManagerMBeanImpl(store, editors, null, feature);
     private final MBeanServer server = MBeanServerFactory.newMBeanServer();
@@ -88,7 +88,7 @@ public class ReindexProgressTest {
 
     @Before
     public void setUp() throws Exception {
-        assertTrue(toggle.isEnabled());
+        assertFalse(toggle.isEnabled());
         provider.setReindexProgress(store, feature, statistics);
         name = new ObjectName("org.apache.jackrabbit.oak:type=IndexManager,name=reindex-test");
         server.registerMBean(mbean, name);
@@ -184,9 +184,9 @@ public class ReindexProgressTest {
     public void disabledMonitoringAndIgnoredRequests() throws Exception {
         NodeBuilder builder = contentWithIndex();
         onEnter = this::assertIdleMetrics;
-        toggle.setEnabled(false);
-        store.merge(builder, hook, CommitInfo.EMPTY);
         toggle.setEnabled(true);
+        store.merge(builder, hook, CommitInfo.EMPTY);
+        toggle.setEnabled(false);
 
         builder = store.getRoot().builder();
         builder.getChildNode(INDEX_DEFINITIONS_NAME).getChildNode("test").setProperty(REINDEX_PROPERTY_NAME, true);
@@ -240,7 +240,7 @@ public class ReindexProgressTest {
             assertTrue(entered.await(10, TimeUnit.SECONDS));
             assertEquals(2, metric("ReindexTraversedNodes"));
             assertEquals(2, gauge(ReindexProgress.TRAVERSED_NODES));
-            toggle.setEnabled(false);
+            toggle.setEnabled(true);
             assertEquals(2, metric("ReindexTraversedNodes"));
             long duration = gauge(ReindexProgress.DURATION_MILLIS);
             TimeUnit.MILLISECONDS.sleep(20);
@@ -301,7 +301,7 @@ public class ReindexProgressTest {
                     ContentSession session = repository.login(null, null)) {
                 FeatureToggle oakToggle = WhiteboardUtils.getServices(oak.getWhiteboard(), FeatureToggle.class).stream()
                         .filter(t -> IndexUpdateProvider.FT_OAK_12568.equals(t.getName())).findFirst().orElseThrow();
-                assertTrue(oakToggle.isEnabled());
+                assertFalse(oakToggle.isEnabled());
                 Root root = session.getLatestRoot();
                 Tree index = root.getTree("/").addChild(INDEX_DEFINITIONS_NAME).addChild("test");
                 index.setProperty("jcr:primaryType", IndexConstants.INDEX_DEFINITIONS_NODE_TYPE, Type.NAME);
@@ -319,7 +319,7 @@ public class ReindexProgressTest {
                 assertTrue(visits.get() > 0);
                 assertIdleMetrics();
 
-                oakToggle.setEnabled(false);
+                oakToggle.setEnabled(true);
                 onEnter = this::assertIdleMetrics;
                 index.setProperty(REINDEX_PROPERTY_NAME, true);
                 root.commit();

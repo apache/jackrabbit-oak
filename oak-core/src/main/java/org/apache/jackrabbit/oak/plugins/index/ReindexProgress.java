@@ -47,8 +47,8 @@ final class ReindexProgress implements AutoCloseable {
         RUNNING.add(this);
     }
 
-    static ReindexProgress start(NodeStore store, IndexingProgressReporter reporter, Feature feature) {
-        if (store == null || (feature != null && !feature.isEnabled())) {
+    static ReindexProgress start(NodeStore store, IndexingProgressReporter reporter, Feature disableMonitoring) {
+        if (store == null || (disableMonitoring != null && disableMonitoring.isEnabled())) {
             return null;
         }
         return new ReindexProgress(store, reporter);
