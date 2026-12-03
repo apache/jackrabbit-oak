@@ -26,6 +26,7 @@ import org.apache.jackrabbit.oak.api.blob.BlobDownloadOptions;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
@@ -254,6 +255,37 @@ public class DataRecordDownloadOptionsTest {
                 getOptions(null, null, null, null),
                 null
         );
+    }
+
+    @Test
+    public void testGetContentDispositionWithSupplementaryCharacterFilenames() {
+        // Each supplementary character is one unmappable code point, replaced by a single '?'
+        List<String> filenames = List.of(
+                "\uD859\uDFCC.jpg",
+                "emoji-\uD83D\uDE00.png",
+                "Uml\u00e4ut-\uD859\uDFCC-\uD83D\uDE00.txt"
+        );
+        List<String> iso_8859_1_filenames = List.of(
+                "?.jpg",
+                "emoji-?.png",
+                "Uml\u00e4ut-?-?.txt"
+        );
+        List<String> rfc8187_filenames = List.of(
+                "%F0%A6%9F%8C.jpg",
+                "emoji-%F0%9F%98%80.png",
+                "Uml%C3%A4ut-%F0%A6%9F%8C-%F0%9F%98%80.txt"
+        );
+
+        for (String dispositionType : List.of(DISPOSITION_TYPE_INLINE, DISPOSITION_TYPE_ATTACHMENT)) {
+            for (int i = 0; i < filenames.size(); i++) {
+                DataRecordDownloadOptions options = getOptions(null, null, filenames.get(i), dispositionType);
+                assertFalse(options.getContentDispositionHeader().contains("\u0000"));
+                verifyContentDispositionHeader(
+                        options,
+                        getContentDispositionHeader(iso_8859_1_filenames.get(i), rfc8187_filenames.get(i), dispositionType)
+                );
+            }
+        }
     }
 
     @Test
