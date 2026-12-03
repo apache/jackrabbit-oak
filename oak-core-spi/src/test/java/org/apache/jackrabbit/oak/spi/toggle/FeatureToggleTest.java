@@ -51,6 +51,19 @@ public class FeatureToggleTest {
     }
 
     @Test
+    public void enabledByDefaultCanBeDisabled() {
+        try (Feature feature = newFeature("my.toggle", whiteboard, true)) {
+            assertTrue(feature.isEnabled());
+            FeatureToggle toggle = getFeatureToggles().get(0);
+            assertTrue(toggle.isEnabled());
+            assertTrue(toggle.setEnabled(false));
+            assertFalse(feature.isEnabled());
+            assertFalse(toggle.setEnabled(true));
+            assertTrue(feature.isEnabled());
+        }
+    }
+
+    @Test
     public void register() {
         try (Feature feature = newFeature("my.toggle", whiteboard)) {
             assertFalse(feature.isEnabled());

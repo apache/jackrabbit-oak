@@ -79,9 +79,20 @@ public class IndexManagerMBeanImpl extends AnnotatedStandardMBean implements Ind
      *                     property {@link IndexDefinitionAudit#ENABLED_PROPERTY})
      */
     public IndexManagerMBeanImpl(NodeStore store, IndexEditorProvider indexEditors, @Nullable Feature feature) {
+        this(store, indexEditors, feature, null);
+    }
+
+    /**
+     * @param store the node store
+     * @param indexEditors the index editors of the repository
+     * @param feature the feature toggle that enables the index definition audit
+     * @param reindexProgressFeature the feature toggle that enables live reindex monitoring
+     */
+    public IndexManagerMBeanImpl(NodeStore store, IndexEditorProvider indexEditors, @Nullable Feature feature,
+            @Nullable Feature reindexProgressFeature) {
         super(IndexManagerMBean.class);
         this.store = store;
-        this.manager = new IndexManager(store, indexEditors, feature);
+        this.manager = new IndexManager(store, indexEditors, feature, reindexProgressFeature);
     }
 
     @Override
@@ -97,6 +108,16 @@ public class IndexManagerMBeanImpl extends AnnotatedStandardMBean implements Ind
                     e.getKey(), last.operation(), last.time(), entries.size(), last.user()}));
         }
         return result;
+    }
+
+    @Override
+    public long getReindexTraversedNodes() {
+        return ReindexProgress.getTraversedNodes(store);
+    }
+
+    @Override
+    public long getReindexDurationMillis() {
+        return ReindexProgress.getDurationMillis(store);
     }
 
     @Override

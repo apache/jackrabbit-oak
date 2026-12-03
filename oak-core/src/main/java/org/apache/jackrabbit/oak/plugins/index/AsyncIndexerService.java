@@ -34,6 +34,7 @@ import org.apache.jackrabbit.oak.plugins.observation.ChangeCollectorProvider;
 import org.apache.jackrabbit.oak.spi.commit.ValidatorProvider;
 import org.apache.jackrabbit.oak.spi.state.Clusterable;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import org.apache.jackrabbit.oak.spi.toggle.Feature;
 import org.apache.jackrabbit.oak.spi.whiteboard.CompositeRegistration;
 import org.apache.jackrabbit.oak.spi.whiteboard.Registration;
 import org.apache.jackrabbit.oak.spi.whiteboard.Whiteboard;
@@ -116,10 +117,13 @@ public class AsyncIndexerService {
 
     private WhiteboardExecutor executor;
 
+    private Feature reindexProgressFeature;
+
     @Activate
     public void activate(BundleContext bundleContext, Configuration config) {
         List<AsyncConfig> asyncIndexerConfig = getAsyncConfig(config.asyncConfigs());
         Whiteboard whiteboard = new OsgiWhiteboard(bundleContext);
+        reindexProgressFeature = closer.register(Feature.newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard, true));
         indexRegistration = new IndexMBeanRegistration(whiteboard);
         indexEditorProvider.start(whiteboard);
         executor = new WhiteboardExecutor();
@@ -131,6 +135,7 @@ public class AsyncIndexerService {
             AsyncIndexUpdate task = new AsyncIndexUpdate(c.name, nodeStore, indexEditorProvider,
                     statisticsProvider, false);
             task.setCorruptIndexHandler(corruptIndexHandler);
+            task.setReindexProgressFeature(reindexProgressFeature);
             task.setValidatorProviders(Collections.singletonList(validatorProvider));
 
             long leaseTimeOutMin = config.leaseTimeOutMinutes();
@@ -159,6 +164,7 @@ public class AsyncIndexerService {
         // async reindex
         String name = IndexConstants.ASYNC_REINDEX_VALUE;
         AsyncIndexUpdate task = new AsyncIndexUpdate(name, nodeStore, indexEditorProvider, statisticsProvider, true);
+        task.setReindexProgressFeature(reindexProgressFeature);
         PropertyIndexAsyncReindex asyncPI = new PropertyIndexAsyncReindex(task, executor);
 
         final Registration reg = new CompositeRegistration(

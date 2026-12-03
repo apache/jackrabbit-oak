@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.jackrabbit.oak.api.jmx.IndexStatsMBean;
 import org.apache.jackrabbit.oak.plugins.index.AsyncIndexUpdateTest.CommitInfoCollector;
@@ -31,12 +32,15 @@ import org.apache.jackrabbit.oak.plugins.memory.MemoryNodeStore;
 import org.apache.jackrabbit.oak.plugins.observation.ChangeCollectorProvider;
 import org.apache.jackrabbit.oak.spi.commit.CommitContext;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
+import org.apache.jackrabbit.oak.spi.commit.DefaultEditor;
 import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
 import org.apache.jackrabbit.oak.spi.commit.ValidatorProvider;
 import org.apache.jackrabbit.oak.spi.observation.ChangeSet;
 import org.apache.jackrabbit.oak.spi.state.Clusterable;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import org.apache.jackrabbit.oak.spi.state.NodeState;
+import org.apache.jackrabbit.oak.spi.toggle.FeatureToggle;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.apache.sling.testing.mock.osgi.MockOsgi;
 import org.apache.sling.testing.mock.osgi.junit.OsgiContext;
@@ -180,6 +184,50 @@ public class AsyncIndexerServiceTest {
         AsyncIndexUpdate indexUpdate = getIndexUpdate("async");
         assertEquals(TimeUnit.SECONDS.toMillis(43), indexUpdate.getCorruptIndexHandler().getCorruptIntervalMillis());
         assertEquals(TimeUnit.SECONDS.toMillis(53), indexUpdate.getCorruptIndexHandler().getErrorWarnIntervalMillis());
+    }
+
+    @Test
+    public void reindexMonitoringToggle() throws Exception {
+        injectDefaultServices();
+        AtomicInteger visits = new AtomicInteger();
+        IndexManagerMBeanImpl mbean = new IndexManagerMBeanImpl(nodeStore, new PropertyIndexEditorProvider(), null);
+        FeatureToggle[] toggle = new FeatureToggle[1];
+        IndexEditorProvider editors = (type, definition, root, callback) -> new DefaultEditor() {
+            @Override
+            public void enter(NodeState before, NodeState after) {
+                visits.incrementAndGet();
+                assertEquals(toggle[0].isEnabled() ? 1 : 0, mbean.getReindexTraversedNodes());
+            }
+        };
+        context.registerService(IndexEditorProvider.class, editors);
+        MockOsgi.activate(service, context.bundleContext(),
+                Map.of("asyncConfigs", new String[] {"async:5", "second-async:5"}));
+        try {
+            toggle[0] = context.getService(FeatureToggle.class);
+            assertNotNull(toggle[0]);
+            assertEquals(IndexUpdateProvider.FT_OAK_12568, toggle[0].getName());
+            assertTrue(toggle[0].isEnabled());
+            for (boolean enabled : new boolean[] {false, true, false}) {
+                toggle[0].setEnabled(enabled);
+                NodeBuilder builder = nodeStore.getRoot().builder();
+                for (String lane : List.of("async", "second-async")) {
+                    createIndexDefinition(builder.child(INDEX_DEFINITIONS_NAME),
+                            lane, true, false, Set.of("foo"), null).setProperty(ASYNC_PROPERTY_NAME, lane);
+                }
+                nodeStore.merge(builder, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+                for (String lane : List.of("async", "second-async")) {
+                    AsyncIndexUpdate task = getIndexUpdate(lane);
+                    task.run();
+                    assertFalse(task.getIndexStats().isFailing());
+                }
+                assertEquals(0, mbean.getReindexTraversedNodes());
+                assertEquals(0, mbean.getReindexDurationMillis());
+            }
+            assertEquals(6, visits.get());
+        } finally {
+            MockOsgi.deactivate(service, context.bundleContext());
+        }
+        assertNull(context.getService(FeatureToggle.class));
     }
 
     private void injectDefaultServices() {

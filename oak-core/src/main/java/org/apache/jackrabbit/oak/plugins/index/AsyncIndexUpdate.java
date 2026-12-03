@@ -86,6 +86,7 @@ import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
 import org.apache.jackrabbit.oak.spi.state.NodeStateDiff;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import org.apache.jackrabbit.oak.spi.toggle.Feature;
 import org.apache.jackrabbit.oak.stats.CounterStats;
 import org.apache.jackrabbit.oak.stats.Counting;
 import org.apache.jackrabbit.oak.stats.HistogramStats;
@@ -219,6 +220,8 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
 
     private final StatisticsProvider statisticsProvider;
 
+    private Feature reindexProgressFeature;
+
     public AsyncIndexUpdate(@NotNull String name, @NotNull NodeStore store,
                             @NotNull IndexEditorProvider provider, boolean switchOnSync) {
         this(name, store, provider, StatisticsProvider.NOOP, switchOnSync);
@@ -235,6 +238,7 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
         this.statisticsProvider = statsProvider;
         this.indexStats = new AsyncIndexStats(name, statsProvider);
         this.corruptIndexHandler.setMeterStats(statsProvider.getMeter(TrackingCorruptIndexHandler.CORRUPT_INDEX_METER_NAME, StatsOptions.METRICS_ONLY));
+        ReindexProgress.registerMetrics(store, statsProvider);
     }
 
     public AsyncIndexUpdate(@NotNull String name, @NotNull NodeStore store,
@@ -814,6 +818,7 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
             indexUpdate =
                     new IndexUpdate(provider, name, after, builder, callback, callback, info, corruptIndexHandler)
                             .withMissingProviderStrategy(missingStrategy);
+            indexUpdate.setReindexProgress(store, reindexProgressFeature);
             configureRateEstimator(indexUpdate);
             CommitFailedException exception =
                     EditorDiff.process(VisibleEditor.wrap(indexUpdate), before, after);
@@ -990,6 +995,10 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
 
     public void setCorruptIndexHandler(TrackingCorruptIndexHandler corruptIndexHandler) {
         this.corruptIndexHandler = requireNonNull(corruptIndexHandler);
+    }
+
+    public void setReindexProgressFeature(@Nullable Feature feature) {
+        this.reindexProgressFeature = feature;
     }
 
     TrackingCorruptIndexHandler getCorruptIndexHandler() {
@@ -1665,6 +1674,7 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
                         name, newTask, delayInSeconds);
                 AsyncIndexUpdate task = new AsyncIndexUpdate(newTask, store,
                         provider);
+                task.setReindexProgressFeature(reindexProgressFeature);
                 mbeanRegistration.registerAsyncIndexer(task, delayInSeconds);
                 registeredTasks.add(newTask);
             }
