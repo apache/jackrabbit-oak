@@ -29,8 +29,12 @@ import org.apache.jackrabbit.oak.plugins.index.progress.IndexingProgressReporter
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
 import org.apache.jackrabbit.oak.spi.toggle.Feature;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 final class ReindexProgress implements AutoCloseable {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ReindexProgress.class);
 
     static final String TRAVERSED_NODES = "REINDEX_TRAVERSED_NODES";
     static final String DURATION_MILLIS = "REINDEX_DURATION_MILLIS";
@@ -60,10 +64,14 @@ final class ReindexProgress implements AutoCloseable {
         // Providers keep the first supplier; capture only the shared weak store list.
         METRIC_STORES.forEach((statisticsProvider, stores) -> {
             if (stores.stream().anyMatch(reference -> reference.get() == store)) {
-                statisticsProvider.getGauge(TRAVERSED_NODES,
-                        () -> getRunning(stores).stream().mapToLong(ReindexProgress::getTraversedNodes).sum());
-                statisticsProvider.getGauge(DURATION_MILLIS,
-                        () -> getRunning(stores).stream().mapToLong(ReindexProgress::getElapsedMillis).max().orElse(0));
+                try {
+                    statisticsProvider.getGauge(TRAVERSED_NODES,
+                            () -> getRunning(stores).stream().mapToLong(ReindexProgress::getTraversedNodes).sum());
+                    statisticsProvider.getGauge(DURATION_MILLIS,
+                            () -> getRunning(stores).stream().mapToLong(ReindexProgress::getElapsedMillis).max().orElse(0));
+                } catch (RuntimeException e) {
+                    LOG.warn("Unable to register reindex progress gauges; continuing reindexing", e);
+                }
             }
         });
         return new ReindexProgress(store, reporter);

@@ -39,13 +39,13 @@ public interface IndexManagerMBean {
     TabularData getIndexes() throws OpenDataException;
 
     @Description("Total nodes traversed by active reindex traversals in this repository on this cluster node. "
-            + "Shared traversals are counted once. Returns zero when none are active. Enabled by default; "
-            + "set feature toggle FT_OAK-12568 to true to disable.")
+            + "Shared traversals are counted once. Returns zero when none are active. Monitoring is disabled by default; "
+            + "set feature toggle FT_OAK-12568 to true to enable monitoring of subsequent reindex traversals.")
     long getReindexTraversedNodes();
 
     @Description("Elapsed time in milliseconds of the longest-running active reindex traversal in this repository "
-            + "on this cluster node. Returns zero when none are active. Enabled by default; "
-            + "set feature toggle FT_OAK-12568 to true to disable.")
+            + "on this cluster node. Returns zero when none are active. Monitoring is disabled by default; "
+            + "set feature toggle FT_OAK-12568 to true to enable monitoring of subsequent reindex traversals.")
     long getReindexDurationMillis();
 
     @Description("Audit trail of an index (also of a removed index), newest entry first.")

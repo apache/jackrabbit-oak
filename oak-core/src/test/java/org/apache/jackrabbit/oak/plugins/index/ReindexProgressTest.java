@@ -25,6 +25,10 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.Closeable;
 import java.lang.ref.WeakReference;
@@ -50,6 +54,7 @@ import org.apache.jackrabbit.oak.api.ContentSession;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.api.Tree;
 import org.apache.jackrabbit.oak.api.Type;
+import org.apache.jackrabbit.oak.commons.junit.LogCustomizer;
 import org.apache.jackrabbit.oak.plugins.index.progress.IndexingProgressReporter;
 import org.apache.jackrabbit.oak.plugins.memory.MemoryNodeStore;
 import org.apache.jackrabbit.oak.plugins.metric.MetricStatisticsProvider;
@@ -67,9 +72,11 @@ import org.apache.jackrabbit.oak.spi.whiteboard.DefaultWhiteboard;
 import org.apache.jackrabbit.oak.spi.whiteboard.Whiteboard;
 import org.apache.jackrabbit.oak.spi.whiteboard.WhiteboardUtils;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
+import org.apache.jackrabbit.oak.stats.StatsOptions;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.slf4j.event.Level;
 
 public class ReindexProgressTest {
 
@@ -225,6 +232,43 @@ public class ReindexProgressTest {
         };
         assertThrows(IllegalStateException.class, () -> store.merge(contentWithIndex(), hook, CommitInfo.EMPTY));
         assertIdleMetrics();
+    }
+
+    @Test
+    public void gaugeNameClashDoesNotAbortReindex() throws Exception {
+        try (MetricStatisticsProvider conflicting =
+                     new MetricStatisticsProvider(MBeanServerFactory.newMBeanServer(), scheduler)) {
+            conflicting.getCounterStats(ReindexProgress.DURATION_MILLIS, StatsOptions.METRICS_ONLY);
+            assertReindexSurvivesGaugeFailure(conflicting);
+            assertEquals(0L, conflicting.getRegistry().getGauges()
+                    .get(ReindexProgress.TRAVERSED_NODES).getValue());
+        }
+    }
+
+    @Test
+    public void faultyStatisticsProviderDoesNotAbortReindex() throws Exception {
+        StatisticsProvider failing = mock(StatisticsProvider.class);
+        when(failing.getGauge(anyString(), any())).thenThrow(new IllegalStateException("failed"));
+        assertReindexSurvivesGaugeFailure(failing);
+    }
+
+    private void assertReindexSurvivesGaugeFailure(StatisticsProvider failing) throws Exception {
+        ReindexProgress.configureMetrics(store, failing);
+        LogCustomizer logs = LogCustomizer.forLogger(ReindexProgress.class).enable(Level.WARN).create();
+        AtomicLong visits = new AtomicLong();
+        onEnter = () -> assertProgress(visits.incrementAndGet());
+        logs.starting();
+        try {
+            store.merge(contentWithIndex(), hook, CommitInfo.EMPTY);
+            assertEquals(6, visits.get());
+            assertFalse(store.getRoot().getChildNode(INDEX_DEFINITIONS_NAME).getChildNode("test")
+                    .getBoolean(REINDEX_PROPERTY_NAME));
+            assertIdleMetrics();
+            assertTrue(logs.getLogs().stream().anyMatch(message ->
+                    message.contains("Unable to register reindex progress gauges; continuing reindexing")));
+        } finally {
+            logs.finished();
+        }
     }
 
     @Test
