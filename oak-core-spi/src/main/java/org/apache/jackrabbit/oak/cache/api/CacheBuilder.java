@@ -308,11 +308,17 @@ public final class CacheBuilder<K, V> {
         }
         if (evictionListener != null) {
             EvictionListener<? super K, ? super V> listener = evictionListener;
-            // Caffeine's evictionListener runs inSameThread while holding an internal lock; Oak listeners
-            // do real work (e.g. persistent-cache writes) that must not run there. removalListener
-            // runs on the maintenance executor instead.
-            caffeineBuilder = caffeineBuilder.removalListener(
-                    (k, v, cause) -> listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause)));
+            // SYNC eviction must notify before removing the entry, so invalidation cannot
+            // overtake its callback. Listeners must avoid blocking I/O and cache re-entry.
+            if (inSameThread) {
+                caffeineBuilder = caffeineBuilder.evictionListener(
+                        (k, v, cause) -> listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause)));
+            }
+            caffeineBuilder = caffeineBuilder.removalListener((k, v, cause) -> {
+                if (!inSameThread || !cause.wasEvicted()) {
+                    listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause));
+                }
+            });
         }
         if (expireAfterAccess != null) {
             caffeineBuilder = caffeineBuilder.expireAfterAccess(expireAfterAccess);
