@@ -71,6 +71,19 @@ The shared `CacheBuilder.FT_OAK_12290` and
 Other Caffeine caches no longer consult this toggle and default to ASYNC unless
 the caller selects a mode with `CacheBuilder.asyncMaintenance(boolean)`.
 
+### Writer deduplication cache
+
+By default, the writer reuses cached string, template, and node records only after their
+segment has been written to the archive or, for single-buffer and thread-specific
+writers, from the same active segment. The global pool requires a completed
+write because it can replace a buffer while it is being flushed. Pending entries
+are kept with their buffer and published to the shared deduplication caches only
+after the segment store reports a successful write. This prevents forward
+references from these caches without forcing a disk sync or advancing the
+durable journal. Other record reuse paths are unchanged. Set
+`-Doak.segmentNodeStore.preventDeduplicationForwardReferences=false` before
+starting the store to restore the previous behavior.
+
 ## <a name="garbage-collection"/> Garbage Collection
 
 Garbage Collection is the set of processes and techniques employed by Oak Segment Tar to eliminate unused persisted data, thus limiting the memory and disk footprint of the system.

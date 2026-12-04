@@ -28,6 +28,7 @@ import org.apache.jackrabbit.oak.segment.spi.monitor.IOMonitor;
 import org.apache.jackrabbit.oak.segment.spi.monitor.RemoteStoreMonitor;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentArchiveManager;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentArchiveWriter;
+import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Before;
 import org.junit.Rule;
@@ -41,9 +42,19 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.apache.jackrabbit.oak.segment.DefaultSegmentWriterBuilder.defaultSegmentWriterBuilder;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class FailedFlushTest {
@@ -57,6 +68,9 @@ public class FailedFlushTest {
     private FileStore store;
     private boolean failAfterSegmentWrite = false;
     private boolean failBeforeSegmentWrite = false;
+    private boolean blockAppend;
+    private final CountDownLatch appendStarted = new CountDownLatch(1);
+    private final CountDownLatch resumeAppend = new CountDownLatch(1);
     private final Map<UUID, Set<Integer>> segmentId2Size = new HashMap<>();
 
     @Before
@@ -119,6 +133,39 @@ public class FailedFlushTest {
         }
     }
 
+    @Test
+    public void sharedCacheRejectsDetachedBufferDuringAndAfterFailedAppend() throws Exception {
+        WriterCacheManager.Default cacheManager = new WriterCacheManager.Default();
+        DefaultSegmentWriter producer = defaultSegmentWriterBuilder("producer").withWriterPool()
+                .with(cacheManager.withAccessTracking("WRITE", StatisticsProvider.NOOP)).build(store);
+        DefaultSegmentWriter consumer = defaultSegmentWriterBuilder("consumer")
+                .with(cacheManager.withAccessTracking("COMPACT", StatisticsProvider.NOOP)).build(store);
+        RecordId during = producer.writeString("during");
+        RecordId after = producer.writeString("after");
+        failBeforeSegmentWrite = true;
+        blockAppend = true;
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Void> flush = executor.submit(() -> {
+                producer.flush();
+                return null;
+            });
+            assertTrue(appendStarted.await(10, TimeUnit.SECONDS));
+            Future<RecordId> lookup = executor.submit(() -> consumer.writeString("during"));
+            assertNotEquals(during, lookup.get(10, TimeUnit.SECONDS));
+            resumeAppend.countDown();
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> flush.get(10, TimeUnit.SECONDS));
+            assertEquals("Simulated failure before segment write", failure.getCause().getMessage());
+            assertNull(cacheManager.getStringCache(0).get("after"));
+            assertNotEquals(after, consumer.writeString("after"));
+        } finally {
+            resumeAppend.countDown();
+            executor.shutdownNow();
+        }
+        failBeforeSegmentWrite = false;
+        consumer.flush();
+    }
+
     private FileStore createFileStore() throws Exception {
         File dir = folder.newFolder("segment-store");
         return FileStoreBuilder.fileStoreBuilder(dir).withCustomPersistence(new TarPersistence(dir) {
@@ -160,6 +207,17 @@ public class FailedFlushTest {
         public void writeSegment(long msb, long lsb, byte[] data, int offset, int size,
                                  int generation, int fullGeneration, boolean compacted) throws IOException {
             if (failBeforeSegmentWrite) {
+                if (blockAppend) {
+                    appendStarted.countDown();
+                    try {
+                        if (!resumeAppend.await(20, TimeUnit.SECONDS)) {
+                            throw new IOException("Timed out waiting to resume append");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                }
                 throw new IOException("Simulated failure before segment write");
             }
             super.writeSegment(msb, lsb, data, offset, size, generation, fullGeneration, compacted);

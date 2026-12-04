@@ -101,6 +101,10 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
         }
     }
 
+    final boolean isEnabled() {
+        return !(this instanceof Empty<?>);
+    }
+
     private static class Empty<T> extends RecordCache<T> {
         @NotNull
         private final LongAdder missCount = new LongAdder();
