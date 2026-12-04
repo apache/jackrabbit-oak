@@ -39,7 +39,7 @@ public class IndexUpdateProvider implements EditorProvider {
     public static final String FT_OAK_12458 = "FT_OAK-12458";
 
     /**
-     * Kill switch for live reindex monitoring: enabling the toggle disables monitoring.
+     * Enables live reindex monitoring and lazy gauge registration.
      */
     public static final String FT_OAK_12568 = "FT_OAK-12568";
 
@@ -94,7 +94,7 @@ public class IndexUpdateProvider implements EditorProvider {
 
     /**
      * Associates live reindex progress with this repository for the IndexManager MBean.
-     * Monitoring is disabled only when the supplied kill switch {@link #FT_OAK_12568} is enabled.
+     * Monitoring requires the supplied feature toggle {@link #FT_OAK_12568} to be enabled.
      */
     public void setReindexProgress(@Nullable NodeStore store, @Nullable Feature feature) {
         this.reindexProgressStore = store;
@@ -102,12 +102,11 @@ public class IndexUpdateProvider implements EditorProvider {
     }
 
     /**
-     * Configures live reindex monitoring and exports its two numeric gauges through the statistics provider.
-     * Gauge registration is skipped if the supplied kill switch is enabled during setup.
+     * Configures live reindex monitoring. Gauges are registered lazily when an enabled reindex starts.
      */
     public void setReindexProgress(NodeStore store, @Nullable Feature feature, StatisticsProvider statisticsProvider) {
         setReindexProgress(store, feature);
-        ReindexProgress.registerMetrics(store, statisticsProvider, feature);
+        ReindexProgress.configureMetrics(store, statisticsProvider);
     }
 
     public void setCorruptIndexHandler(CorruptIndexHandler corruptIndexHandler) {

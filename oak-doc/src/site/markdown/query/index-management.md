@@ -21,8 +21,8 @@ In Oak, indexes are managed using the JCR API.
 
 ### Monitoring reindex progress
 
-Two numeric gauges are registered through Oak's `StatisticsProvider`, without
-index or lane labels:
+Two numeric gauges are registered lazily through Oak's `StatisticsProvider` when
+the first monitored reindex starts, without index or lane labels:
 
 * `REINDEX_TRAVERSED_NODES`: the sum of nodes visited by active reindex traversals,
   counting shared traversals only once.
@@ -45,15 +45,13 @@ Registrations do not retain stores, and replacement stores can reuse the provide
 Zero does not imply
 that index data has been committed or that no other cluster node is reindexing.
 
-Monitoring is enabled by default, including when no feature toggle is supplied,
-and does not require the index definition audit. The runtime feature toggle
-`FT_OAK-12568` is a kill switch: set it to `true` to disable monitoring and restore
-legacy behavior. A missing or `false` toggle leaves monitoring enabled. The toggle
-is registered on the Whiteboard and controls subsequent reindex traversals;
-enabling the kill switch does not stop monitoring a traversal already running.
-Gauge registration is skipped when the kill switch is enabled during setup.
-Switching it back to `false` enables traversal monitoring, but registering skipped
-gauges requires a restart. Gauges already registered are not removed by the toggle.
+Monitoring is disabled by default and does not require the index definition audit.
+Set the runtime feature toggle `FT_OAK-12568` to `true` to enable monitoring and
+lazy gauge registration. A missing or `false` toggle preserves legacy behavior.
+The toggle is registered on the Whiteboard and checked when each reindex traversal
+starts, not during setup. Enabling it later requires no restart. Switching it back
+to `false` stops monitoring subsequent traversals, but does not stop a traversal
+already running or remove gauges already registered.
 Ignored or deferred reindex requests only
 contribute if and when an actual reindex traversal starts.
 

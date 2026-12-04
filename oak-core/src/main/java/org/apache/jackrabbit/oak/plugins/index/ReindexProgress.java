@@ -53,31 +53,29 @@ final class ReindexProgress implements AutoCloseable {
         RUNNING.add(this);
     }
 
-    static ReindexProgress start(NodeStore store, IndexingProgressReporter reporter, Feature disableMonitoring) {
-        if (store == null || (disableMonitoring != null && disableMonitoring.isEnabled())) {
+    static synchronized ReindexProgress start(NodeStore store, IndexingProgressReporter reporter, Feature feature) {
+        if (store == null || feature == null || !feature.isEnabled()) {
             return null;
         }
+        // Providers keep the first supplier; capture only the shared weak store list.
+        METRIC_STORES.forEach((statisticsProvider, stores) -> {
+            if (stores.stream().anyMatch(reference -> reference.get() == store)) {
+                statisticsProvider.getGauge(TRAVERSED_NODES,
+                        () -> getRunning(stores).stream().mapToLong(ReindexProgress::getTraversedNodes).sum());
+                statisticsProvider.getGauge(DURATION_MILLIS,
+                        () -> getRunning(stores).stream().mapToLong(ReindexProgress::getElapsedMillis).max().orElse(0));
+            }
+        });
         return new ReindexProgress(store, reporter);
     }
 
-    static void registerMetrics(NodeStore store, StatisticsProvider statisticsProvider, Feature disableMonitoring) {
-        if (disableMonitoring == null || !disableMonitoring.isEnabled()) {
-            registerMetrics(store, statisticsProvider);
-        }
-    }
-
-    static synchronized void registerMetrics(NodeStore store, StatisticsProvider statisticsProvider) {
-        // Providers keep the first gauge supplier, so it must see later registrations without retaining stores.
+    static synchronized void configureMetrics(NodeStore store, StatisticsProvider statisticsProvider) {
         List<WeakReference<NodeStore>> stores = METRIC_STORES.computeIfAbsent(
                 statisticsProvider, key -> new ArrayList<>());
         stores.removeIf(reference -> reference.get() == null);
         if (stores.stream().noneMatch(reference -> reference.get() == store)) {
             stores.add(new WeakReference<>(store));
         }
-        statisticsProvider.getGauge(TRAVERSED_NODES,
-                () -> getRunning(stores).stream().mapToLong(ReindexProgress::getTraversedNodes).sum());
-        statisticsProvider.getGauge(DURATION_MILLIS,
-                () -> getRunning(stores).stream().mapToLong(ReindexProgress::getElapsedMillis).max().orElse(0));
     }
 
     private static synchronized List<ReindexProgress> getRunning(List<WeakReference<NodeStore>> stores) {

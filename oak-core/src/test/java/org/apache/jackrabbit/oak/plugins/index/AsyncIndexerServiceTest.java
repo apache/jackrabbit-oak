@@ -196,7 +196,7 @@ public class AsyncIndexerServiceTest {
             @Override
             public void enter(NodeState before, NodeState after) {
                 visits.incrementAndGet();
-                assertEquals(toggle[0].isEnabled() ? 0 : 1, mbean.getReindexTraversedNodes());
+                assertEquals(toggle[0].isEnabled() ? 1 : 0, mbean.getReindexTraversedNodes());
             }
         };
         context.registerService(IndexEditorProvider.class, editors);
