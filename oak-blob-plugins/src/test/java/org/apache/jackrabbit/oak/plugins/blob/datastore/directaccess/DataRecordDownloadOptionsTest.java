@@ -260,30 +260,19 @@ public class DataRecordDownloadOptionsTest {
     @Test
     public void testGetContentDispositionWithSupplementaryCharacterFilenames() {
         // Each supplementary character is one unmappable code point, replaced by a single '?'
-        List<String> filenames = List.of(
-                "\uD859\uDFCC.jpg",
-                "emoji-\uD83D\uDE00.png",
-                "Uml\u00e4ut-\uD859\uDFCC-\uD83D\uDE00.txt"
-        );
-        List<String> iso_8859_1_filenames = List.of(
-                "?.jpg",
-                "emoji-?.png",
-                "Uml\u00e4ut-?-?.txt"
-        );
-        List<String> rfc8187_filenames = List.of(
-                "%F0%A6%9F%8C.jpg",
-                "emoji-%F0%9F%98%80.png",
-                "Uml%C3%A4ut-%F0%A6%9F%8C-%F0%9F%98%80.txt"
-        );
+        // {file name, expected ISO-8859-1 fallback, expected RFC 8187 encoded name}
+        String[][] cases = {
+                {"\uD859\uDFCC.jpg", "?.jpg", "%F0%A6%9F%8C.jpg"},
+                {"emoji-\uD83D\uDE00.png", "emoji-?.png", "emoji-%F0%9F%98%80.png"},
+                {"Uml\u00e4ut-\uD859\uDFCC-\uD83D\uDE00.txt", "Uml\u00e4ut-?-?.txt",
+                        "Uml%C3%A4ut-%F0%A6%9F%8C-%F0%9F%98%80.txt"}
+        };
 
         for (String dispositionType : List.of(DISPOSITION_TYPE_INLINE, DISPOSITION_TYPE_ATTACHMENT)) {
-            for (int i = 0; i < filenames.size(); i++) {
-                DataRecordDownloadOptions options = getOptions(null, null, filenames.get(i), dispositionType);
-                assertFalse(options.getContentDispositionHeader().contains("\u0000"));
-                verifyContentDispositionHeader(
-                        options,
-                        getContentDispositionHeader(iso_8859_1_filenames.get(i), rfc8187_filenames.get(i), dispositionType)
-                );
+            for (String[] c : cases) {
+                String header = getOptions(null, null, c[0], dispositionType).getContentDispositionHeader();
+                assertFalse(header.contains("\u0000"));
+                assertEquals(dispositionType + "; filename=\"" + c[1] + "\"; filename*=UTF-8''" + c[2], header);
             }
         }
     }
@@ -292,7 +281,7 @@ public class DataRecordDownloadOptionsTest {
     public void testGetContentDispositionWithSpecialCharacterFilenames() {
         String umlautFilename = "Uml\u00e4utfile.jpg";
         String umlautFilename_ISO_8859_1 = new String(
-                StandardCharsets.ISO_8859_1.encode(umlautFilename).array(),
+                umlautFilename.getBytes(StandardCharsets.ISO_8859_1),
                 StandardCharsets.ISO_8859_1
         );
         List<String> filenames = List.of(
