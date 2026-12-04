@@ -39,7 +39,10 @@ completion or failure. They cover new indexes and indexes rebuilt because
 `reindex=true`, not incremental indexing. The node count includes visited nodes
 that do not produce index entries, but excludes hidden nodes. Duration is
 calculated when the gauge is read, even if traversal is temporarily waiting.
-Metrics describe this repository on the local cluster node; zero does not imply
+Gauges describe the stores registered with the same `StatisticsProvider` on the
+local cluster node; the `IndexManager` attributes remain repository-scoped.
+Registrations do not retain stores, and replacement stores can reuse the provider.
+Zero does not imply
 that index data has been committed or that no other cluster node is reindexing.
 
 Monitoring is enabled by default, including when no feature toggle is supplied,
@@ -48,6 +51,9 @@ and does not require the index definition audit. The runtime feature toggle
 legacy behavior. A missing or `false` toggle leaves monitoring enabled. The toggle
 is registered on the Whiteboard and controls subsequent reindex traversals;
 enabling the kill switch does not stop monitoring a traversal already running.
+Gauge registration is skipped when the kill switch is enabled during setup.
+Switching it back to `false` enables traversal monitoring, but registering skipped
+gauges requires a restart. Gauges already registered are not removed by the toggle.
 Ignored or deferred reindex requests only
 contribute if and when an actual reindex traversal starts.
 

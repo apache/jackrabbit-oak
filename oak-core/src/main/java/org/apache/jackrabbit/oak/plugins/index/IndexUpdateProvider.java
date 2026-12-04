@@ -103,10 +103,11 @@ public class IndexUpdateProvider implements EditorProvider {
 
     /**
      * Configures live reindex monitoring and exports its two numeric gauges through the statistics provider.
+     * Gauge registration is skipped if the supplied kill switch is enabled during setup.
      */
     public void setReindexProgress(NodeStore store, @Nullable Feature feature, StatisticsProvider statisticsProvider) {
         setReindexProgress(store, feature);
-        ReindexProgress.registerMetrics(store, statisticsProvider);
+        ReindexProgress.registerMetrics(store, statisticsProvider, feature);
     }
 
     public void setCorruptIndexHandler(CorruptIndexHandler corruptIndexHandler) {

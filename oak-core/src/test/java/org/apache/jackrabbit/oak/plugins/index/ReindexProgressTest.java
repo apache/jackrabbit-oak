@@ -22,10 +22,12 @@ import static org.apache.jackrabbit.oak.plugins.index.IndexConstants.REINDEX_PRO
 import static org.apache.jackrabbit.oak.plugins.index.IndexUtils.createIndexDefinition;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.Closeable;
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -224,70 +226,175 @@ public class ReindexProgressTest {
     }
 
     @Test
-    public void concurrentTraversalsAreVisibleAndRepositoryScoped() throws Exception {
-        NodeState before = store.getRoot();
-        NodeState after = contentWithIndex().getNodeState();
-        CountDownLatch entered = new CountDownLatch(2);
-        CountDownLatch resume = new CountDownLatch(1);
-        onEnter = () -> {
-            entered.countDown();
-            await(resume);
-        };
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            Future<NodeState> first = executor.submit(() -> hook.processCommit(before, after, CommitInfo.EMPTY));
-            Future<NodeState> second = executor.submit(() -> hook.processCommit(before, after, CommitInfo.EMPTY));
-            assertTrue(entered.await(10, TimeUnit.SECONDS));
-            assertEquals(2, metric("ReindexTraversedNodes"));
-            assertEquals(2, gauge(ReindexProgress.TRAVERSED_NODES));
+    public void synchronousGaugeRegistrationChecksToggleOnlyDuringSetup() throws Exception {
+        try (MetricStatisticsProvider setupStatistics =
+                     new MetricStatisticsProvider(MBeanServerFactory.newMBeanServer(), scheduler)) {
             toggle.setEnabled(true);
-            assertEquals(2, metric("ReindexTraversedNodes"));
-            long duration = gauge(ReindexProgress.DURATION_MILLIS);
-            TimeUnit.MILLISECONDS.sleep(20);
-            assertTrue(gauge(ReindexProgress.DURATION_MILLIS) > duration);
-            IndexManagerMBeanImpl other = new IndexManagerMBeanImpl(new MemoryNodeStore(), editors, null);
-            assertEquals(0, other.getReindexTraversedNodes());
-            assertEquals(0, other.getReindexDurationMillis());
-            resume.countDown();
-            first.get(10, TimeUnit.SECONDS);
-            second.get(10, TimeUnit.SECONDS);
-            assertIdleMetrics();
-        } finally {
-            resume.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+            provider.setReindexProgress(store, feature, setupStatistics);
+            assertNoReindexGauges(setupStatistics);
+
+            toggle.setEnabled(false);
+            onEnter = () -> {
+                assertTrue(metric("ReindexTraversedNodes") > 0);
+                assertNoReindexGauges(setupStatistics);
+            };
+            store.merge(contentWithIndex(), hook, CommitInfo.EMPTY);
+            assertNoReindexGauges(setupStatistics);
+
+            provider.setReindexProgress(store, feature, setupStatistics);
+            assertTrue(setupStatistics.getRegistry().getGauges().containsKey(ReindexProgress.TRAVERSED_NODES));
+            assertTrue(setupStatistics.getRegistry().getGauges().containsKey(ReindexProgress.DURATION_MILLIS));
+            toggle.setEnabled(true);
+            assertTrue(setupStatistics.getRegistry().getGauges().containsKey(ReindexProgress.TRAVERSED_NODES));
+            assertTrue(setupStatistics.getRegistry().getGauges().containsKey(ReindexProgress.DURATION_MILLIS));
         }
     }
 
     @Test
-    public void aggregateMetricsAcrossLanes() throws Exception {
+    public void asyncGaugeRegistrationChecksToggleOnlyDuringSetup() throws Exception {
+        NodeBuilder builder = contentWithIndex();
+        builder.getChildNode(INDEX_DEFINITIONS_NAME).getChildNode("test").setProperty(ASYNC_PROPERTY_NAME, "async");
+        store.merge(builder, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+        toggle.setEnabled(true);
+        try (MetricStatisticsProvider setupStatistics =
+                     new MetricStatisticsProvider(MBeanServerFactory.newMBeanServer(), scheduler)) {
+            try (AsyncIndexUpdate async = new AsyncIndexUpdate(
+                    "async", store, editors, setupStatistics, false, feature)) {
+                assertNoReindexGauges(setupStatistics);
+                onEnter = this::assertIdleMetrics;
+                async.run();
+                assertFalse(async.getIndexStats().isFailing());
+
+                toggle.setEnabled(false);
+                builder = store.getRoot().builder();
+                builder.getChildNode(INDEX_DEFINITIONS_NAME).getChildNode("test")
+                        .setProperty(REINDEX_PROPERTY_NAME, true);
+                store.merge(builder, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+                AtomicLong visits = new AtomicLong();
+                onEnter = () -> {
+                    visits.incrementAndGet();
+                    assertTrue(metric("ReindexTraversedNodes") > 0);
+                    assertNoReindexGauges(setupStatistics);
+                };
+                async.run();
+                assertFalse(async.getIndexStats().isFailing());
+                assertTrue(visits.get() > 0);
+                assertNoReindexGauges(setupStatistics);
+            }
+            try (AsyncIndexUpdate restarted = new AsyncIndexUpdate(
+                    "async", store, editors, setupStatistics, false, feature)) {
+                assertTrue(setupStatistics.getRegistry().getGauges().containsKey(ReindexProgress.TRAVERSED_NODES));
+                assertTrue(setupStatistics.getRegistry().getGauges().containsKey(ReindexProgress.DURATION_MILLIS));
+            }
+        }
+        assertIdleMetrics();
+    }
+
+    private static void assertNoReindexGauges(MetricStatisticsProvider statisticsProvider) {
+        assertFalse(statisticsProvider.getRegistry().getGauges().containsKey(ReindexProgress.TRAVERSED_NODES));
+        assertFalse(statisticsProvider.getRegistry().getGauges().containsKey(ReindexProgress.DURATION_MILLIS));
+    }
+
+    @Test
+    public void gaugesDoNotRetainStoresAndFollowReplacement() throws Exception {
+        try (MetricStatisticsProvider reusedStatistics =
+                     new MetricStatisticsProvider(MBeanServerFactory.newMBeanServer(), scheduler)) {
+            WeakReference<MemoryNodeStore> oldStore = registerTemporaryStore(reusedStatistics);
+            assertCollected(oldStore);
+            assertEquals(0L, reusedStatistics.getRegistry().getGauges()
+                    .get(ReindexProgress.TRAVERSED_NODES).getValue());
+            assertEquals(0L, reusedStatistics.getRegistry().getGauges()
+                    .get(ReindexProgress.DURATION_MILLIS).getValue());
+
+            MemoryNodeStore replacement = new MemoryNodeStore();
+            ReindexProgress.registerMetrics(replacement, reusedStatistics);
+            ReindexProgress.registerMetrics(replacement, reusedStatistics);
+            IndexingProgressReporter reporter = new IndexingProgressReporter(
+                    IndexUpdateCallback.NOOP, NodeTraversalCallback.NOOP);
+            try (ReindexProgress progress = ReindexProgress.start(replacement, reporter, null)) {
+                reporter.traversedNode(() -> "/");
+                reporter.traversedNode(() -> "/content");
+                assertEquals(2L, reusedStatistics.getRegistry().getGauges()
+                        .get(ReindexProgress.TRAVERSED_NODES).getValue());
+                TimeUnit.MILLISECONDS.sleep(20);
+                long before = progress.getElapsedMillis();
+                long elapsed = (Long) reusedStatistics.getRegistry().getGauges()
+                        .get(ReindexProgress.DURATION_MILLIS).getValue();
+                assertTrue(elapsed > 0);
+                assertTrue(elapsed >= before);
+                assertTrue(elapsed <= progress.getElapsedMillis());
+                assertIdleMetrics();
+            }
+            assertEquals(0L, reusedStatistics.getRegistry().getGauges()
+                    .get(ReindexProgress.TRAVERSED_NODES).getValue());
+            assertEquals(0L, reusedStatistics.getRegistry().getGauges()
+                    .get(ReindexProgress.DURATION_MILLIS).getValue());
+        }
+    }
+
+    @Test
+    public void gaugesAggregateOnlyStoresRegisteredWithTheirProvider() throws Exception {
+        MemoryNodeStore otherStore = new MemoryNodeStore();
+        ReindexProgress.registerMetrics(otherStore, statistics);
         IndexingProgressReporter firstReporter = new IndexingProgressReporter(
                 IndexUpdateCallback.NOOP, NodeTraversalCallback.NOOP);
         IndexingProgressReporter secondReporter = new IndexingProgressReporter(
                 IndexUpdateCallback.NOOP, NodeTraversalCallback.NOOP);
-        assertIdleMetrics();
-        try (ReindexProgress first = ReindexProgress.start(store, firstReporter, feature)) {
-            firstReporter.traversedNode(() -> "/");
-            TimeUnit.MILLISECONDS.sleep(20);
-            try (ReindexProgress second = ReindexProgress.start(store, secondReporter, feature)) {
+        IndexingProgressReporter unrelatedReporter = new IndexingProgressReporter(
+                IndexUpdateCallback.NOOP, NodeTraversalCallback.NOOP);
+        try (ReindexProgress first = ReindexProgress.start(store, firstReporter, null);
+                ReindexProgress second = ReindexProgress.start(otherStore, secondReporter, null);
+                MetricStatisticsProvider unrelatedStatistics =
+                        new MetricStatisticsProvider(MBeanServerFactory.newMBeanServer(), scheduler)) {
+            MemoryNodeStore unrelatedStore = new MemoryNodeStore();
+            ReindexProgress.registerMetrics(unrelatedStore, unrelatedStatistics);
+            try (ReindexProgress unrelated = ReindexProgress.start(unrelatedStore, unrelatedReporter, null)) {
+                firstReporter.traversedNode(() -> "/");
                 secondReporter.traversedNode(() -> "/");
                 secondReporter.traversedNode(() -> "/content");
-                TimeUnit.MILLISECONDS.sleep(20);
-
-                assertEquals(3, metric("ReindexTraversedNodes"));
+                unrelatedReporter.traversedNode(() -> "/");
                 assertEquals(3, gauge(ReindexProgress.TRAVERSED_NODES));
-                long secondElapsed = second.getElapsedMillis();
+                assertEquals(1, metric("ReindexTraversedNodes"));
+                assertEquals(1L, unrelatedStatistics.getRegistry().getGauges()
+                        .get(ReindexProgress.TRAVERSED_NODES).getValue());
+                TimeUnit.MILLISECONDS.sleep(20);
                 long before = first.getElapsedMillis();
+                long secondElapsed = second.getElapsedMillis();
                 long elapsed = gauge(ReindexProgress.DURATION_MILLIS);
                 assertTrue(elapsed > 0);
                 assertTrue(elapsed >= before);
                 assertTrue(elapsed <= first.getElapsedMillis());
                 assertTrue(elapsed >= secondElapsed);
             }
-            assertEquals(1, metric("ReindexTraversedNodes"));
-            assertTrue(metric("ReindexDurationMillis") > 0);
         }
         assertIdleMetrics();
+    }
+
+    @Test
+    public void metricRegistrationsDoNotRetainStatisticsProviders() throws Exception {
+        assertCollected(registerTemporaryStatisticsProvider());
+    }
+
+    private static WeakReference<MemoryNodeStore> registerTemporaryStore(StatisticsProvider statisticsProvider) {
+        MemoryNodeStore temporary = new MemoryNodeStore();
+        ReindexProgress.registerMetrics(temporary, statisticsProvider);
+        return new WeakReference<>(temporary);
+    }
+
+    private WeakReference<MetricStatisticsProvider> registerTemporaryStatisticsProvider() throws Exception {
+        try (MetricStatisticsProvider temporary =
+                     new MetricStatisticsProvider(MBeanServerFactory.newMBeanServer(), scheduler)) {
+            ReindexProgress.registerMetrics(store, temporary);
+            return new WeakReference<>(temporary);
+        }
+    }
+
+    private static void assertCollected(WeakReference<?> reference) throws InterruptedException {
+        for (int i = 0; i < 100 && reference.get() != null; i++) {
+            System.gc();
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+        assertNull("Metric registration must not prevent garbage collection", reference.get());
     }
 
     @Test

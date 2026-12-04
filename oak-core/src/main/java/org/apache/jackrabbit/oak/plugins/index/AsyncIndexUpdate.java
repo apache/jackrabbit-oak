@@ -229,6 +229,12 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
 
     public AsyncIndexUpdate(@NotNull String name, @NotNull NodeStore store,
                             @NotNull IndexEditorProvider provider, StatisticsProvider statsProvider, boolean switchOnSync) {
+        this(name, store, provider, statsProvider, switchOnSync, null);
+    }
+
+    AsyncIndexUpdate(@NotNull String name, @NotNull NodeStore store,
+                     @NotNull IndexEditorProvider provider, StatisticsProvider statsProvider, boolean switchOnSync,
+                     @Nullable Feature reindexProgressFeature) {
         this.name = checkValidName(name);
         this.lastIndexedTo = lastIndexedTo(name);
         this.store = requireNonNull(store);
@@ -236,9 +242,10 @@ public class AsyncIndexUpdate implements Runnable, Closeable {
         this.switchOnSync = switchOnSync;
         this.leaseTimeOut = DEFAULT_ASYNC_TIMEOUT;
         this.statisticsProvider = statsProvider;
+        this.reindexProgressFeature = reindexProgressFeature;
         this.indexStats = new AsyncIndexStats(name, statsProvider);
         this.corruptIndexHandler.setMeterStats(statsProvider.getMeter(TrackingCorruptIndexHandler.CORRUPT_INDEX_METER_NAME, StatsOptions.METRICS_ONLY));
-        ReindexProgress.registerMetrics(store, statsProvider);
+        ReindexProgress.registerMetrics(store, statsProvider, reindexProgressFeature);
     }
 
     public AsyncIndexUpdate(@NotNull String name, @NotNull NodeStore store,

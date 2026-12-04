@@ -133,9 +133,8 @@ public class AsyncIndexerService {
 
         for (AsyncConfig c : asyncIndexerConfig) {
             AsyncIndexUpdate task = new AsyncIndexUpdate(c.name, nodeStore, indexEditorProvider,
-                    statisticsProvider, false);
+                    statisticsProvider, false, reindexProgressFeature);
             task.setCorruptIndexHandler(corruptIndexHandler);
-            task.setReindexProgressFeature(reindexProgressFeature);
             task.setValidatorProviders(Collections.singletonList(validatorProvider));
 
             long leaseTimeOutMin = config.leaseTimeOutMinutes();
@@ -163,8 +162,8 @@ public class AsyncIndexerService {
     private void registerAsyncReindexSupport(Whiteboard whiteboard) {
         // async reindex
         String name = IndexConstants.ASYNC_REINDEX_VALUE;
-        AsyncIndexUpdate task = new AsyncIndexUpdate(name, nodeStore, indexEditorProvider, statisticsProvider, true);
-        task.setReindexProgressFeature(reindexProgressFeature);
+        AsyncIndexUpdate task = new AsyncIndexUpdate(name, nodeStore, indexEditorProvider,
+                statisticsProvider, true, reindexProgressFeature);
         PropertyIndexAsyncReindex asyncPI = new PropertyIndexAsyncReindex(task, executor);
 
         final Registration reg = new CompositeRegistration(

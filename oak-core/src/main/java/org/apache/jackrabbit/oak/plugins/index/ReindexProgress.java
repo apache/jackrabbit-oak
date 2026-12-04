@@ -16,8 +16,12 @@
  */
 package org.apache.jackrabbit.oak.plugins.index;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -32,6 +36,8 @@ final class ReindexProgress implements AutoCloseable {
     static final String DURATION_MILLIS = "REINDEX_DURATION_MILLIS";
 
     private static final Set<ReindexProgress> RUNNING = ConcurrentHashMap.newKeySet();
+
+    private static final Map<StatisticsProvider, List<WeakReference<NodeStore>>> METRIC_STORES = new WeakHashMap<>();
 
     private final NodeStore store;
     private final IndexingProgressReporter reporter;
@@ -54,9 +60,31 @@ final class ReindexProgress implements AutoCloseable {
         return new ReindexProgress(store, reporter);
     }
 
-    static void registerMetrics(NodeStore store, StatisticsProvider statisticsProvider) {
-        statisticsProvider.getGauge(TRAVERSED_NODES, () -> getTraversedNodes(store));
-        statisticsProvider.getGauge(DURATION_MILLIS, () -> getDurationMillis(store));
+    static void registerMetrics(NodeStore store, StatisticsProvider statisticsProvider, Feature disableMonitoring) {
+        if (disableMonitoring == null || !disableMonitoring.isEnabled()) {
+            registerMetrics(store, statisticsProvider);
+        }
+    }
+
+    static synchronized void registerMetrics(NodeStore store, StatisticsProvider statisticsProvider) {
+        // Providers keep the first gauge supplier, so it must see later registrations without retaining stores.
+        List<WeakReference<NodeStore>> stores = METRIC_STORES.computeIfAbsent(
+                statisticsProvider, key -> new ArrayList<>());
+        stores.removeIf(reference -> reference.get() == null);
+        if (stores.stream().noneMatch(reference -> reference.get() == store)) {
+            stores.add(new WeakReference<>(store));
+        }
+        statisticsProvider.getGauge(TRAVERSED_NODES,
+                () -> getRunning(stores).stream().mapToLong(ReindexProgress::getTraversedNodes).sum());
+        statisticsProvider.getGauge(DURATION_MILLIS,
+                () -> getRunning(stores).stream().mapToLong(ReindexProgress::getElapsedMillis).max().orElse(0));
+    }
+
+    private static synchronized List<ReindexProgress> getRunning(List<WeakReference<NodeStore>> stores) {
+        stores.removeIf(reference -> reference.get() == null);
+        return RUNNING.stream()
+                .filter(progress -> stores.stream().anyMatch(reference -> reference.get() == progress.store))
+                .toList();
     }
 
     static List<ReindexProgress> getRunning(NodeStore store) {
