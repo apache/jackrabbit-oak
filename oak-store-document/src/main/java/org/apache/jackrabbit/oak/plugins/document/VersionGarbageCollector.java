@@ -2002,21 +2002,25 @@ public class VersionGarbageCollector {
             // as that is what was originally used in getNodeAtRevision when traversing
             final Revision keepCommitRev = doc.localCommitRevisionOfProperty(nodeStore,
                     traversedMainNode.getLastRevision(), propertyKey);
+            final SortedMap<Revision, String> localMap = doc.getLocalMap(propertyKey);
             if (keepCommitRev == null) {
                 // could be due to node not existing or current value being in a split
                 // doc - while the former is unexpected, the latter might happen.
-                // in both cases let's skip this property
+                // in both cases let's skip this property and keep the internal
+                // entries of all its local revisions, as one of them may be
+                // the visible value (OAK-12557)
                 if (AUDIT_LOG.isTraceEnabled()) {
                     AUDIT_LOG.trace("<remove> : [0] visible revision for property [{}] in [{}]", propertyKey, doc.getId());
                 }
+                allKeepRevs.addAll(localMap.keySet());
                 return 0;
             }
             // if we get a revision it is from the local map.
             // paranoia check that
-            final SortedMap<Revision, String> localMap = doc.getLocalMap(propertyKey);
             if (!localMap.containsKey(keepCommitRev)) {
                 // this is unexpected - log and skip this property
                 log.error("removeUnusedPropertyEntries : revision [{}] for property [{}] not found in doc [{}]", keepCommitRev, propertyKey, doc.getId());
+                allKeepRevs.addAll(localMap.keySet());
                 return 0;
             }
             int count = 0;
