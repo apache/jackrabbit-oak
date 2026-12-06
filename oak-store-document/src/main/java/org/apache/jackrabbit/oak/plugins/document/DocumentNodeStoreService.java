@@ -305,6 +305,11 @@ public class DocumentNodeStoreService {
                 new FeatureToggle(DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE,
                         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED),
                 Collections.emptyMap()));
+        addRegistration(whiteboard.register(FeatureToggle.class,
+                new FeatureToggle(DocumentNodeStoreBuilder.FT_DOCUMENT_CACHE_ASYNC_MAINTENANCE,
+                        DocumentNodeStoreBuilder.FT_DOCUMENT_CACHE_ASYNC_MAINTENANCE_ENABLED),
+                Collections.emptyMap()));
+
         // Dependency bindings treat a non-null context as readiness to start the store.
         this.context = context;
         try {
