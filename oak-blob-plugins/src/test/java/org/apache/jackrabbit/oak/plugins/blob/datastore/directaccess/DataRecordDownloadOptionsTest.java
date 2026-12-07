@@ -321,4 +321,17 @@ public class DataRecordDownloadOptionsTest {
             }
         }
     }
+
+    // Verify signed UTF-8 bytes >= 0x80 mask to unsigned 0..255 and percent-encode as %XX (no %FF sign-extension)
+    @Test
+    public void testGetContentDispositionEncodesHighByteUtf8WithoutSignExtension() {
+        // '\u00ff' (ÿ) is in ISO-8859-1; '\u0178' (Ÿ) is outside ISO-8859-1 (-> '?'); '\u65e5' (日) is outside (-> '?')
+        String header = getOptions(null, null, "\u00ff-\u0178-\u65e5.txt", DISPOSITION_TYPE_ATTACHMENT)
+                .getContentDispositionHeader();
+        assertEquals(
+                "attachment; filename=\"\u00ff-?-?.txt\"; filename*=UTF-8''%C3%BF-%C5%B8-%E6%97%A5.txt",
+                header
+        );
+        assertFalse(header.contains("%FF"));
+    }
 }

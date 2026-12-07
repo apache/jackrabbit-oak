@@ -150,14 +150,18 @@ public class DataRecordDownloadOptions {
         return contentDispositionHeader;
     }
 
+    @NotNull
     private String formatContentDispositionHeader(@NotNull final String dispositionType,
                                                   @NotNull final String fileName,
                                                   @Nullable final String rfc8187EncodedFileName) {
+        // Use ISO-8859-1 so non-mappable characters become '?' in the legacy filename parameter
         Charset ISO_8859_1 = StandardCharsets.ISO_8859_1;
+        // Escape double quotes so they do not prematurely terminate filename="..."
         String iso_8859_1_fileName = new String(
                 fileName.getBytes(ISO_8859_1),
                 ISO_8859_1
         ).replace("\"", "\\\"");
+        // Append RFC 8187 UTF-8 filename* when provided; otherwise emit only the fallback filename
         return null != rfc8187EncodedFileName ?
                 String.format("%s; filename=\"%s\"; filename*=UTF-8''%s",
                         dispositionType, iso_8859_1_fileName, rfc8187EncodedFileName) :
@@ -165,18 +169,23 @@ public class DataRecordDownloadOptions {
                         dispositionType, iso_8859_1_fileName);
     }
 
+    @NotNull
     private String rfc8187Encode(@NotNull final String input) {
+        // Encode to UTF-8 bytes so non-ASCII characters are percent-encoded per octet
         byte[] bytes = input.getBytes(StandardCharsets.UTF_8);
         StringBuilder sb = new StringBuilder();
         for (byte b : bytes) {
-            char c = (char) b;
+            // Mask signed byte to unsigned 0..255 so high-bit bytes never sign-extend into 0xFF80..0xFFFF chars
+            int unsigned = b & 0xFF;
+            char c = (char) unsigned;
             if (rfc8187AllowedChars.contains(c)) {
                 sb.append(c);
             }
             else {
+                // Percent-encode non-allowed or non-ASCII bytes as uppercase %XX
                 sb.append('%');
-                sb.append(hex[0x0F & (b >>> 4)]);
-                sb.append(hex[b & 0x0F]);
+                sb.append(hex[unsigned >>> 4]);
+                sb.append(hex[unsigned & 0x0F]);
             }
         }
         return sb.toString();
