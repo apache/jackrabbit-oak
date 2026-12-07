@@ -155,7 +155,7 @@ public class DataRecordDownloadOptions {
                                                   @Nullable final String rfc8187EncodedFileName) {
         Charset ISO_8859_1 = StandardCharsets.ISO_8859_1;
         String iso_8859_1_fileName = new String(
-                ISO_8859_1.encode(fileName).array(),
+                fileName.getBytes(ISO_8859_1),
                 ISO_8859_1
         ).replace("\"", "\\\"");
         return null != rfc8187EncodedFileName ?
