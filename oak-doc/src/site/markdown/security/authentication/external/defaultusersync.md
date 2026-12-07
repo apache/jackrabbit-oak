@@ -262,9 +262,13 @@ The `ExternalPrincipalConfiguration` defines the following configuration options
 | Name                         | Property                      | Description                              | Values      |
 |------------------------------|-------------------------------|------------------------------------------|-------------|
 | External Identity Protection | `protectExternalId`           | Enables protection of the system maintained `rep:externalId` properties | `true`,`false`|
+| External User Password Protection | `protectExternalUserPasswords` | Prevents local passwords on externally synchronized users during creation and changes to `rep:password` or `rep:externalId`. Applies to system sessions as well, independently of `protectExternalId`. | `false` (default), `true` |
 | External User and Group Protection | `protectExternalIdentities` | Enables protection of synchronized external users/groups accounts (since Oak 1.44.0). | `None`: no protection (default),<br/>`Warn`: log warnings,<br/>`Protected`: protection enabled |
 | System Principal Names       | `systemPrincipalNames`        | Names of additional 'SystemUserPrincipal' instances that are excluded from the protection check (since Oak 1.44.0) | `true`,`false` |
 | | | |
+
+External user password protection validates writes only. It does not change authentication or
+reject unrelated updates to existing external users that already have a local password.
 
 <!-- references -->
 [SyncContext]: /oak/docs/apidocs/org/apache/jackrabbit/oak/spi/security/authentication/external/SyncContext.html

@@ -30,6 +30,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
 
+import static org.apache.jackrabbit.oak.spi.security.user.UserConstants.REP_PASSWORD;
+
 /**
  * {@code ValidatorProvider} used to assure that the system maintained properties
  * associated with external identities are only written by system sessions and
@@ -45,15 +47,17 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
             72, "Property 'rep:externalPrincipalNames' requires 'rep:externalId' to be present on the Node.",
             73, "Property 'rep:externalId' cannot be removed as long as 'rep:externalPrincipalNames' is present.",
             74, "Attempt to add, modify or remove the system maintained property 'rep:externalId'.",
-            75, "Property 'rep:externalId' may only have a single value of type STRING.");
+            75, "Property 'rep:externalId' may only have a single value of type STRING.",
+            76, "Attempt to set a local password on an external user.");
 
     private final boolean isSystem;
     private final boolean protectedExternalIds;
+    private final boolean protectExternalUserPasswords;
 
-    ExternalIdentityValidatorProvider(boolean isSystem, boolean protectExternalIds) {
+    ExternalIdentityValidatorProvider(boolean isSystem, boolean protectExternalIds, boolean protectExternalUserPasswords) {
         this.isSystem = isSystem;
         this.protectedExternalIds = protectExternalIds;
-
+        this.protectExternalUserPasswords = protectExternalUserPasswords;
     }
 
     @Override
@@ -82,6 +86,10 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
         }
 
         private void checkAddModifyProperties(@NotNull NodeState parent, @NotNull String name, @NotNull PropertyState propertyState, boolean isModify) throws CommitFailedException {
+            if (protectExternalUserPasswords && (REP_PASSWORD.equals(name) || REP_EXTERNAL_ID.equals(name))
+                    && parent.hasProperty(REP_EXTERNAL_ID) && parent.hasProperty(REP_PASSWORD)) {
+                throw new CommitFailedException(CommitFailedException.CONSTRAINT, 76, ERROR_MSGS.get(76));
+            }
             if (!RESERVED_PROPERTY_NAMES.contains(name)) {
                 return;
             }

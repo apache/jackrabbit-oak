@@ -93,6 +93,16 @@ public interface ExternalIdentityConstants {
     boolean DEFAULT_PROTECT_EXTERNAL_IDS = true;
 
     /**
+     * Configuration parameter to prevent local passwords on externally synchronized users.
+     */
+    String PARAM_PROTECT_EXTERNAL_USER_PASSWORDS = "protectExternalUserPasswords";
+
+    /**
+     * Default value for {@link #PARAM_PROTECT_EXTERNAL_USER_PASSWORDS}.
+     */
+    boolean DEFAULT_PROTECT_EXTERNAL_USER_PASSWORDS = false;
+
+    /**
      * Configuration parameter to enable special protection of external users and groups and the subtrees they define.
      *
      * @see <a href="https://issues.apache.org/jira/browse/OAK-9799">OAK-9799</a>
