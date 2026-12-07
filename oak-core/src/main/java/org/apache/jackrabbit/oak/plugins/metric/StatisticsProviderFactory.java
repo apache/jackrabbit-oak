@@ -129,12 +129,17 @@ public class StatisticsProviderFactory {
             return null;
         }
 
-        executor = Executors.newSingleThreadScheduledExecutor();
-
         String effectiveProviderType = providerType;
-        if (TYPE_AUTO.equals(providerType) && isMetricSupportPresent()) {
-            effectiveProviderType = TYPE_METRIC;
+        if (TYPE_AUTO.equals(providerType) || TYPE_METRIC.equals(providerType)) {
+            if (isMetricSupportPresent()) {
+                effectiveProviderType = TYPE_METRIC;
+            } else if (TYPE_METRIC.equals(providerType)) {
+                throw new IllegalStateException("providerType=METRIC requires io.dropwizard.metrics:metrics-core "
+                        + "and io.dropwizard.metrics:metrics-jmx 4.x to be available");
+            }
         }
+
+        executor = Executors.newSingleThreadScheduledExecutor();
 
         if (TYPE_METRIC.equals(effectiveProviderType)) {
             log.info("Using MetricsStatisticsProvider");
@@ -158,10 +163,16 @@ public class StatisticsProviderFactory {
     private boolean isMetricSupportPresent() {
         try {
             StatisticsProviderFactory.class.getClassLoader().loadClass(METRIC_PROVIDER_CLASS);
+        } catch (ClassNotFoundException | LinkageError e) {
+            log.debug("Cannot load optional Metrics library support", e);
+            return false;
+        }
+        try {
             // Metrics 4 split JMX into a separate artifact; core alone cannot support the Metrics provider.
             StatisticsProviderFactory.class.getClassLoader().loadClass(METRICS_JMX_REPORTER);
-        } catch (Throwable e) {
-            log.debug("Cannot load optional Metrics library support", e);
+        } catch (ClassNotFoundException | LinkageError e) {
+            log.warn("Metrics core is available but JMX support cannot be loaded; "
+                    + "install io.dropwizard.metrics:metrics-jmx 4.x to enable the Metrics provider", e);
             return false;
         }
         return true;
