@@ -57,7 +57,7 @@
                             concurrentlinkedhashmap-lru
                         </Embed-Dependency>
                         <Import-Package>
-                            com.codahale.metrics*;version="[3.1,4)",
+                            com.codahale.metrics*;version="[3.1,5)",
                             com.google.protobuf;version="[2.6,3)";resolution:=optional,
                             com.google.protobuf.nano;resolution:=optional,
                             com.jcraft.jzlib;resolution:=optional,
@@ -369,6 +369,11 @@
 
         <!-- Testing dependencies -->
 
+        <dependency>
+            <groupId>io.dropwizard.metrics</groupId>
+            <artifactId>metrics-jmx</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>

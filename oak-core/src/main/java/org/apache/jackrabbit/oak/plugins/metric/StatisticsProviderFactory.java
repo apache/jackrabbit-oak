@@ -80,6 +80,7 @@ public class StatisticsProviderFactory {
     private static final String TYPE_AUTO = "AUTO";
     private static final String METRIC_PROVIDER_CLASS =
             "com.codahale.metrics.MetricRegistry";
+    private static final String METRICS_JMX_REPORTER = "com.codahale.metrics.jmx.JmxReporter";
 
 
     private final Logger log = LoggerFactory.getLogger(getClass());
@@ -157,6 +158,8 @@ public class StatisticsProviderFactory {
     private boolean isMetricSupportPresent() {
         try {
             StatisticsProviderFactory.class.getClassLoader().loadClass(METRIC_PROVIDER_CLASS);
+            // Metrics 4 split JMX into a separate artifact; core alone cannot support the Metrics provider.
+            StatisticsProviderFactory.class.getClassLoader().loadClass(METRICS_JMX_REPORTER);
         } catch (Throwable e) {
             log.debug("Cannot load optional Metrics library support", e);
             return false;

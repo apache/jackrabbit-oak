@@ -19,6 +19,8 @@
 package org.apache.jackrabbit.oak.plugins.metric;
 
 import java.lang.management.ManagementFactory;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.util.Collections;
 import java.util.Map;
 
@@ -51,11 +53,46 @@ public class StatisticsProviderFactoryTest {
     @Test
     public void autoMode() throws Exception {
         MockOsgi.activate(service, context.bundleContext(), Collections.<String, Object>emptyMap());
-        assertTrue(context.getService(StatisticsProvider.class) instanceof MetricStatisticsProvider);
-        assertNotNull(context.getService(MetricRegistry.class));
-
-        MockOsgi.deactivate(service, context.bundleContext());
+        try {
+            assertTrue(context.getService(StatisticsProvider.class) instanceof MetricStatisticsProvider);
+            assertNotNull(context.getService(MetricRegistry.class));
+        } finally {
+            MockOsgi.deactivate(service, context.bundleContext());
+        }
         assertNull(context.getService(StatisticsProvider.class));
+    }
+
+    /**
+     * Simulates Metrics core without optional JMX using an isolated loader.
+     * AUTO must fall back instead of selecting a provider that would fail to load.
+     */
+    @Test
+    public void autoModeWithoutJmx() throws Exception {
+        String factoryClassName = StatisticsProviderFactory.class.getName();
+        String metricPackageName = StatisticsProviderFactory.class.getPackageName() + ".";
+        URL classes = StatisticsProviderFactory.class.getProtectionDomain().getCodeSource().getLocation();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {classes}, null) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (name.startsWith("com.codahale.metrics.jmx.")) {
+                    throw new ClassNotFoundException(name);
+                }
+                return name.startsWith(metricPackageName)
+                        ? super.loadClass(name, resolve)
+                        : StatisticsProviderFactory.class.getClassLoader().loadClass(name);
+            }
+        }) {
+            assertNotNull(loader.loadClass(MetricRegistry.class.getName()));
+            Object isolatedService = loader.loadClass(factoryClassName).getDeclaredConstructor().newInstance();
+            try {
+                MockOsgi.activate(isolatedService, context.bundleContext(), Collections.emptyMap());
+                assertTrue(context.getService(StatisticsProvider.class) instanceof DefaultStatisticsProvider);
+                assertNull(context.getService(MetricRegistry.class));
+            } finally {
+                MockOsgi.deactivate(isolatedService, context.bundleContext());
+            }
+            assertNull(context.getService(StatisticsProvider.class));
+        }
     }
 
     @Test
