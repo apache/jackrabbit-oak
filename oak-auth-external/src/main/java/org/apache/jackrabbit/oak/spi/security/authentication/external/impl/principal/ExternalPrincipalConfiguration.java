@@ -19,6 +19,7 @@ package org.apache.jackrabbit.oak.spi.security.authentication.external.impl.prin
 import org.apache.jackrabbit.api.security.principal.PrincipalManager;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.namepath.NamePathMapper;
+import org.apache.jackrabbit.oak.spi.commit.CommitHook;
 import org.apache.jackrabbit.oak.spi.commit.MoveTracker;
 import org.apache.jackrabbit.oak.spi.commit.ThreeWayConflictHandler;
 import org.apache.jackrabbit.oak.spi.commit.ValidatorProvider;
@@ -195,6 +196,12 @@ public class ExternalPrincipalConfiguration extends ConfigurationBase implements
             vps.add(new ExternalUserValidatorProvider(getRootProvider(), getTreeProvider(), getSecurityProvider(), ipt, getProtectionConfig()));
         }
         return Collections.unmodifiableList(vps);
+    }
+
+    @NotNull
+    @Override
+    public List<? extends CommitHook> getCommitHooks(@NotNull String workspaceName) {
+        return Collections.singletonList(new ExternalUserPasswordHook());
     }
 
     @NotNull

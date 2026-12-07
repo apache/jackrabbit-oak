@@ -271,8 +271,10 @@ External users cannot be created with a local `rep:password`. Adding or changing
 with a local password, is rejected. This constraint also applies to system sessions
 and is independent of the configuration options above.
 
-This validation does not remove existing passwords, change authentication, or
-reject unrelated updates to existing external users that already have a local password.
+The validation does not reject unrelated updates to existing external users that already
+have a local password. Instead, a local `rep:password` and `rep:pwd` node left on an
+external user are removed when that user is added or modified in a later commit. Users that
+are not modified, and content written directly to the node store, are not cleaned up.
 
 <!-- references -->
 [SyncContext]: /oak/docs/apidocs/org/apache/jackrabbit/oak/spi/security/authentication/external/SyncContext.html

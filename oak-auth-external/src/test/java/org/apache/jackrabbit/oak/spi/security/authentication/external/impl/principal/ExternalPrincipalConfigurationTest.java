@@ -20,6 +20,7 @@ import org.apache.jackrabbit.api.security.user.UserManager;
 import org.apache.jackrabbit.oak.api.ContentSession;
 import org.apache.jackrabbit.oak.commons.collections.IterableUtils;
 import org.apache.jackrabbit.oak.namepath.NamePathMapper;
+import org.apache.jackrabbit.oak.spi.commit.CommitHook;
 import org.apache.jackrabbit.oak.spi.commit.MoveTracker;
 import org.apache.jackrabbit.oak.spi.commit.ValidatorProvider;
 import org.apache.jackrabbit.oak.spi.lifecycle.WorkspaceInitializer;
@@ -320,6 +321,13 @@ public class ExternalPrincipalConfigurationTest extends AbstractExternalAuthTest
         assertFalse(importers.isEmpty());
         assertEquals(1, importers.size());
         assertTrue(importers.get(0) instanceof ExternalIdentityImporter);
+    }
+
+    @Test
+    public void testGetCommitHooks() {
+        List<? extends CommitHook> hooks = externalPrincipalConfiguration.getCommitHooks("default");
+        assertEquals(1, hooks.size());
+        assertTrue(hooks.get(0) instanceof ExternalUserPasswordHook);
     }
 
     @Test

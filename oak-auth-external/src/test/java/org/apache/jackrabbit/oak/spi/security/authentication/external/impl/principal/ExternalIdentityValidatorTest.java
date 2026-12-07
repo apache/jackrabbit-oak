@@ -18,6 +18,7 @@ package org.apache.jackrabbit.oak.spi.security.authentication.external.impl.prin
 
 import javax.jcr.SimpleCredentials;
 
+import org.apache.jackrabbit.JcrConstants;
 import org.apache.jackrabbit.api.security.user.Authorizable;
 import org.apache.jackrabbit.api.security.user.User;
 import org.apache.jackrabbit.oak.api.CommitFailedException;
@@ -32,6 +33,7 @@ import org.apache.jackrabbit.oak.spi.security.authentication.external.ExternalLo
 import org.apache.jackrabbit.oak.spi.security.authentication.external.TestIdentityProvider;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.basic.DefaultSyncConfig;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalIdentityConstants;
+import org.apache.jackrabbit.oak.spi.security.user.UserConstants;
 import org.apache.jackrabbit.oak.spi.security.user.util.PasswordUtil;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
@@ -48,6 +50,7 @@ import static org.apache.jackrabbit.oak.spi.security.authentication.external.imp
 import static org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalIdentityConstants.REP_EXTERNAL_PRINCIPAL_NAMES;
 import static org.apache.jackrabbit.oak.spi.security.user.UserConstants.REP_PASSWORD;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
@@ -490,6 +493,17 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
         Root systemRoot = getSystemRoot();
         systemRoot.getTree(user.getPath()).setProperty(REP_EXTERNAL_ID, "changed");
         systemRoot.commit();
+    }
+
+    @Test
+    public void testCommitRemovesPasswordNodeOfExternalUser() throws Exception {
+        Root systemRoot = getSystemRoot();
+        Tree pwd = systemRoot.getTree(externalUserPath).addChild(UserConstants.REP_PWD);
+        pwd.setProperty(JcrConstants.JCR_PRIMARYTYPE, UserConstants.NT_REP_PASSWORD, Type.NAME);
+        pwd.setProperty(UserConstants.REP_PASSWORD_LAST_MODIFIED, 1L);
+        systemRoot.commit();
+
+        assertFalse(systemRoot.getTree(externalUserPath).hasChild(UserConstants.REP_PWD));
     }
 
     private NodeBuilder externalUserWithPassword() throws Exception {
