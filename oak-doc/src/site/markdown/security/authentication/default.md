@@ -134,6 +134,17 @@ will take precedence.
 
 See also section [user management](../user/default.html#pluggability).
 
+The default user authentication rejects local password login for users marked with
+`rep:externalId`, even if a `rep:password` is already stored. These users must authenticate
+through their external identity provider. Pre-authenticated login and authorized
+impersonation are unaffected.
+
+This protection is enabled by default and is independent of the external-user password
+write constraint (`protectExternalUserPasswords`). In OSGi, enabling the rollback feature
+toggle `FT_EXTERNAL_USER_LOCAL_LOGIN_OAK-12573` temporarily restores local password
+authentication for external users. Custom `UserAuthenticationFactory` implementations
+remain responsible for their own authentication policy.
+
 <a name="impersonation"></a>
 #### Impersonation Login
 

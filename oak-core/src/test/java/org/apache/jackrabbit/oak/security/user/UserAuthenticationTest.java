@@ -48,6 +48,7 @@ import java.util.List;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -154,6 +155,35 @@ public class UserAuthenticationTest extends AbstractSecurityTest {
     @Test
     public void testAuthenticateSimpleCredentials() throws Exception {
        assertTrue(authentication.authenticate(new SimpleCredentials(userId, userId.toCharArray())));
+    }
+
+    @Test
+    public void testAuthenticateExternalUserWithLocalPassword() throws Exception {
+        root.getTree(getTestUser().getPath()).setProperty("rep:externalId", userId + ";idp");
+        root.commit();
+
+        assertThrows(FailedLoginException.class,
+                () -> authentication.authenticate(new SimpleCredentials(userId, userId.toCharArray())));
+        assertThrows(IllegalStateException.class, authentication::getUserId);
+        assertThrows(IllegalStateException.class, authentication::getUserPrincipal);
+    }
+
+    @Test
+    public void testAuthenticateExternalUserPreAuthenticated() throws Exception {
+        root.getTree(getTestUser().getPath()).setProperty("rep:externalId", userId + ";idp");
+        root.commit();
+
+        assertTrue(authentication.authenticate(PreAuthenticatedLogin.PRE_AUTHENTICATED));
+        assertEquals(userId, authentication.getUserId());
+    }
+
+    @Test
+    public void testAuthenticateExternalUserImpersonation() throws Exception {
+        root.getTree(getTestUser().getPath()).setProperty("rep:externalId", userId + ";idp");
+        root.commit();
+
+        assertTrue(authentication.authenticate(new ImpersonationCredentials(
+                new SimpleCredentials(userId, new char[0]), adminSession.getAuthInfo())));
     }
 
     @Test
