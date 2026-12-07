@@ -20,6 +20,7 @@ import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 
 import org.jetbrains.annotations.NotNull;
@@ -75,12 +76,15 @@ final class PendingSegmentTracker {
             entries = writes.entries;
             writes.entries = Map.of();
         }
+        if (recentWrites() == writes) {
+            recent.remove();
+        }
         for (Entry<?> entry : entries.values()) {
             entry.publish();
         }
     }
 
-    synchronized void evict(@NotNull Predicate<Integer> generations) {
+    synchronized void evict(@NotNull IntPredicate generations) {
         for (WeakReference<SegmentWrites> reference : pending.values()) {
             SegmentWrites writes = reference.get();
             if (writes != null && generations.test(writes.generation)) {
@@ -113,6 +117,16 @@ final class PendingSegmentTracker {
         return entry == null ? null : entry.id();
     }
 
+    @Nullable
+    private SegmentWrites recentWrites() {
+        WeakReference<SegmentWrites> reference = recent.get();
+        SegmentWrites writes = reference == null ? null : reference.get();
+        if (writes == null) {
+            recent.remove();
+        }
+        return writes;
+    }
+
     <K> Cache<K, RecordId> stagingCache(@NotNull Cache<K, RecordId> published, @NotNull Kind kind,
                                        @NotNull Predicate<SegmentId> canReusePending) {
         return new Cache<>() {
@@ -133,8 +147,7 @@ final class PendingSegmentTracker {
                 if (id != null) {
                     return id;
                 }
-                WeakReference<SegmentWrites> reference = recent.get();
-                SegmentWrites writes = reference == null ? null : reference.get();
+                SegmentWrites writes = recentWrites();
                 return writes != null && canReusePending.test(writes.id)
                         ? PendingSegmentTracker.this.get(writes, new Key(kind, key)) : null;
             }

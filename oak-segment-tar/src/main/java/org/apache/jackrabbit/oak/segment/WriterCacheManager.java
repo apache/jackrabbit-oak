@@ -56,8 +56,8 @@ public abstract class WriterCacheManager {
     @Nullable
     private final PendingSegmentTracker pendingSegments;
 
-    public WriterCacheManager() {
-        this(SystemPropertySupplier.create(PREVENT_DEDUPLICATION_FORWARD_REFERENCES, true).get()
+    protected WriterCacheManager() {
+        this(Boolean.TRUE.equals(SystemPropertySupplier.create(PREVENT_DEDUPLICATION_FORWARD_REFERENCES, true).get())
                 ? new PendingSegmentTracker() : null);
     }
 
@@ -449,7 +449,7 @@ public abstract class WriterCacheManager {
         protected final void evictCaches(Predicate<Integer> generations) {
             PendingSegmentTracker pending = pendingSegments();
             if (pending != null) {
-                pending.evict(generations);
+                pending.evict(generations::test);
             }
             stringCaches.evictGenerations(generations);
             templateCaches.evictGenerations(generations);
