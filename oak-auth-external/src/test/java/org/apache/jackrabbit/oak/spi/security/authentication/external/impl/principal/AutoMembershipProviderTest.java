@@ -70,6 +70,7 @@ public class AutoMembershipProviderTest extends AbstractAutoMembershipTest {
     private final boolean dynamicGroupsEnabled;
     
     private AutoMembershipProvider provider;
+    private User passwordlessUser;
 
     public AutoMembershipProviderTest(boolean dynamicGroupsEnabled, @NotNull String name) {
         this.dynamicGroupsEnabled = dynamicGroupsEnabled;
@@ -79,6 +80,24 @@ public class AutoMembershipProviderTest extends AbstractAutoMembershipTest {
     public void before() throws Exception {
         super.before();
         provider = createAutoMembershipProvider(root, userManager);
+    }
+
+    @Override
+    protected User getTestUser() throws Exception {
+        if (passwordlessUser == null) {
+            passwordlessUser = getUserManager(root).createUser("testUserWithoutPassword", null);
+            root.commit();
+        }
+        return passwordlessUser;
+    }
+
+    @Override
+    protected void removeTestUser() throws Exception {
+        if (passwordlessUser != null) {
+            passwordlessUser.remove();
+            root.commit();
+            passwordlessUser = null;
+        }
     }
 
     private void setExternalId(@NotNull String id, @NotNull String idpName) throws Exception {

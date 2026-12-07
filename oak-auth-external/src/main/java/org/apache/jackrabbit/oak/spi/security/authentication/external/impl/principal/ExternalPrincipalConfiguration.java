@@ -82,7 +82,6 @@ import static org.apache.jackrabbit.oak.spi.security.authentication.external.imp
         property = {
                 "oak.security.name=org.apache.jackrabbit.oak.spi.security.authentication.external.impl.principal.ExternalPrincipalConfiguration",
                 "protectExternalId:Boolean=true",
-                "protectExternalUserPasswords:Boolean=false",
         }
 )
 @Designate(
@@ -100,12 +99,6 @@ public class ExternalPrincipalConfiguration extends ConfigurationBase implements
                 description = "If disabled rep:externalId properties won't be properly protected (backwards compatible behavior). NOTE: for security reasons it is strongly recommend to keep the protection enabled!"
         )
         boolean protectExternalId() default ExternalIdentityConstants.DEFAULT_PROTECT_EXTERNAL_IDS;
-
-        @AttributeDefinition(
-                name = "External User Password Protection",
-                description = "If enabled, creating or changing rep:password or rep:externalId must not leave an external user with a local password. Disabled by default for backwards compatibility."
-        )
-        boolean protectExternalUserPasswords() default ExternalIdentityConstants.DEFAULT_PROTECT_EXTERNAL_USER_PASSWORDS;
 
         @AttributeDefinition(
                 name = "External User and Group Protection",
@@ -190,9 +183,7 @@ public class ExternalPrincipalConfiguration extends ConfigurationBase implements
         boolean isSystem = new SystemPrincipalConfig(getPrincipalNames()).containsSystemPrincipal(principals);
        
         List<ValidatorProvider> vps = new ArrayList<>();
-        vps.add(new ExternalIdentityValidatorProvider(isSystem, protectedExternalIds(),
-                getParameters().getConfigValue(ExternalIdentityConstants.PARAM_PROTECT_EXTERNAL_USER_PASSWORDS,
-                        ExternalIdentityConstants.DEFAULT_PROTECT_EXTERNAL_USER_PASSWORDS)));
+        vps.add(new ExternalIdentityValidatorProvider(isSystem, protectedExternalIds()));
 
         Set<String> idpNamesWithDynamicGroups = getIdpNamesWithDynamicGroups();
         if (!idpNamesWithDynamicGroups.isEmpty()) {

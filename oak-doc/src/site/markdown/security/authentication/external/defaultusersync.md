@@ -262,12 +262,16 @@ The `ExternalPrincipalConfiguration` defines the following configuration options
 | Name                         | Property                      | Description                              | Values      |
 |------------------------------|-------------------------------|------------------------------------------|-------------|
 | External Identity Protection | `protectExternalId`           | Enables protection of the system maintained `rep:externalId` properties | `true`,`false`|
-| External User Password Protection | `protectExternalUserPasswords` | Prevents local passwords on externally synchronized users during creation and changes to `rep:password` or `rep:externalId`. Applies to system sessions as well, independently of `protectExternalId`. | `false` (default), `true` |
 | External User and Group Protection | `protectExternalIdentities` | Enables protection of synchronized external users/groups accounts (since Oak 1.44.0). | `None`: no protection (default),<br/>`Warn`: log warnings,<br/>`Protected`: protection enabled |
 | System Principal Names       | `systemPrincipalNames`        | Names of additional 'SystemUserPrincipal' instances that are excluded from the protection check (since Oak 1.44.0) | `true`,`false` |
 | | | |
 
-External user password protection validates writes only. It does not change authentication or
+External users cannot be created with a local `rep:password`. Adding or changing
+`rep:password` on an external user, or adding or changing `rep:externalId` on a user
+with a local password, is rejected. This constraint also applies to system sessions
+and is independent of the configuration options above.
+
+This validation does not remove existing passwords, change authentication, or
 reject unrelated updates to existing external users that already have a local password.
 
 <!-- references -->

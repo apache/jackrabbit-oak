@@ -25,13 +25,15 @@ import org.apache.jackrabbit.oak.api.PropertyState;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.api.Tree;
 import org.apache.jackrabbit.oak.api.Type;
+import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
+import org.apache.jackrabbit.oak.spi.commit.EditorHook;
 import org.apache.jackrabbit.oak.spi.commit.Validator;
-import org.apache.jackrabbit.oak.spi.security.ConfigurationParameters;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.ExternalLoginTestBase;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.TestIdentityProvider;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.basic.DefaultSyncConfig;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalIdentityConstants;
 import org.apache.jackrabbit.oak.spi.security.user.util.PasswordUtil;
+import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Test;
@@ -41,7 +43,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.apache.jackrabbit.oak.api.CommitFailedException.CONSTRAINT;
-import static org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalIdentityConstants.PARAM_PROTECT_EXTERNAL_USER_PASSWORDS;
+import static org.apache.jackrabbit.oak.plugins.memory.EmptyNodeState.EMPTY_NODE;
 import static org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalIdentityConstants.REP_EXTERNAL_ID;
 import static org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalIdentityConstants.REP_EXTERNAL_PRINCIPAL_NAMES;
 import static org.apache.jackrabbit.oak.spi.security.user.UserConstants.REP_PASSWORD;
@@ -61,7 +63,8 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
     public void before() throws Exception {
         super.before();
 
-        testUserPath = getTestUser().getPath();
+        testUserPath = getUserManager(root).createUser("localUserWithoutPassword", null).getPath();
+        root.commit();
 
         // force an external user to be synchronized into the repo
         login(new SimpleCredentials(USER_ID, new char[0])).close();
@@ -225,7 +228,7 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
         when(ps.isArray()).thenReturn(false);
 
         try {
-            Validator v = new ExternalIdentityValidatorProvider(true, true, false).getRootValidator(ns, ns, null);
+            Validator v = new ExternalIdentityValidatorProvider(true, true).getRootValidator(ns, ns, null);
             v.propertyAdded(ps);
         } catch (CommitFailedException e) {
             assertException(e, CONSTRAINT, 71);
@@ -282,7 +285,7 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
         when(ps.isArray()).thenReturn(true);
 
         try {
-            Validator v = new ExternalIdentityValidatorProvider(true, true, false).getRootValidator(ns, ns, null);
+            Validator v = new ExternalIdentityValidatorProvider(true, true).getRootValidator(ns, ns, null);
             v.propertyAdded(ps);
         } catch (CommitFailedException e) {
             assertException(e, CONSTRAINT, 75);
@@ -416,7 +419,6 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
 
     @Test
     public void testCreateExternalUserWithPassword() throws Exception {
-        setPasswordProtection(true);
         for (Root r : List.of(root, getSystemRoot())) {
             for (boolean passwordFirst : List.of(true, false)) {
                 User user = getUserManager(r).createUser("externalUserWithPassword", passwordFirst ? "password" : null);
@@ -431,7 +433,6 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
 
     @Test
     public void testAddExternalUserPassword() throws Exception {
-        setPasswordProtection(true);
         for (Root r : List.of(root, getSystemRoot())) {
             r.getTree(externalUserPath).setProperty(REP_PASSWORD, PasswordUtil.buildPasswordHash("password"));
             assertPasswordConstraint(r);
@@ -440,65 +441,41 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
 
     @Test
     public void testChangeExternalUserPassword() throws Exception {
-        Root systemRoot = getSystemRoot();
-        systemRoot.getTree(externalUserPath).setProperty(REP_PASSWORD, PasswordUtil.buildPasswordHash("password"));
-        systemRoot.commit();
-
-        setPasswordProtection(true);
-        systemRoot.getTree(externalUserPath).setProperty(REP_PASSWORD, PasswordUtil.buildPasswordHash("changed"));
-        assertPasswordConstraint(systemRoot);
+        NodeBuilder builder = externalUserWithPassword();
+        NodeState before = builder.getNodeState();
+        builder.child("user").setProperty(REP_PASSWORD, PasswordUtil.buildPasswordHash("changed"));
+        assertPasswordConstraint(before, builder.getNodeState());
     }
 
     @Test
     public void testAddExternalIdToUserWithPassword() throws Exception {
-        setPasswordProtection(true);
         Root systemRoot = getSystemRoot();
-        systemRoot.getTree(testUserPath).setProperty(REP_EXTERNAL_ID, "externalId");
+        systemRoot.getTree(getTestUser().getPath()).setProperty(REP_EXTERNAL_ID, "externalId");
         assertPasswordConstraint(systemRoot);
     }
 
     @Test
     public void testChangeExternalIdWithPassword() throws Exception {
-        Root systemRoot = getSystemRoot();
-        systemRoot.getTree(testUserPath).setProperty(REP_EXTERNAL_ID, "externalId");
-        systemRoot.commit();
-
-        setPasswordProtection(true);
-        systemRoot.getTree(testUserPath).setProperty(REP_EXTERNAL_ID, "changed");
-        assertPasswordConstraint(systemRoot);
+        NodeBuilder builder = externalUserWithPassword();
+        NodeState before = builder.getNodeState();
+        builder.child("user").setProperty(REP_EXTERNAL_ID, "changed");
+        assertPasswordConstraint(before, builder.getNodeState());
     }
 
     @Test
     public void testChangeExternalUserWithExistingPassword() throws Exception {
-        Root systemRoot = getSystemRoot();
-        String passwordHash = PasswordUtil.buildPasswordHash("password");
-        systemRoot.getTree(externalUserPath).setProperty(REP_PASSWORD, passwordHash);
-        systemRoot.commit();
-
-        setPasswordProtection(true);
-        systemRoot.getTree(externalUserPath).setProperty("description", "updated");
-        systemRoot.commit();
-        assertEquals(passwordHash, systemRoot.getTree(externalUserPath).getProperty(REP_PASSWORD).getValue(Type.STRING));
-    }
-
-    @Test
-    public void testExternalUserPasswordsDisabled() throws Exception {
-        Root systemRoot = getSystemRoot();
-        User user = getUserManager(systemRoot).createUser("externalUserWithPassword", "password");
-        Tree tree = systemRoot.getTree(user.getPath());
-        tree.setProperty(REP_EXTERNAL_ID, "externalId");
-        systemRoot.commit();
-
-        setPasswordProtection(false);
-        String passwordHash = PasswordUtil.buildPasswordHash("changed");
-        tree.setProperty(REP_PASSWORD, passwordHash);
-        systemRoot.commit();
-        assertEquals(passwordHash, tree.getProperty(REP_PASSWORD).getValue(Type.STRING));
+        NodeBuilder builder = externalUserWithPassword();
+        NodeState before = builder.getNodeState();
+        builder.child("user").setProperty("description", "updated");
+        NodeState after = new EditorHook(new ExternalIdentityValidatorProvider(true, true))
+                .processCommit(before, builder.getNodeState(), CommitInfo.EMPTY);
+        assertEquals(before.getChildNode("user").getProperty(REP_PASSWORD),
+                after.getChildNode("user").getProperty(REP_PASSWORD));
+        assertEquals("updated", after.getChildNode("user").getString("description"));
     }
 
     @Test
     public void testPasswordProtectionLocalUser() throws Exception {
-        setPasswordProtection(true);
         User user = (User) getUserManager(root).getAuthorizable(getTestUser().getID());
         user.changePassword("changed");
         root.commit();
@@ -506,7 +483,6 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
 
     @Test
     public void testPasswordProtectionExternalUserWithoutPassword() throws Exception {
-        setPasswordProtection(true);
         User user = getUserManager(root).createUser("externalUserWithoutPassword", null);
         root.getTree(user.getPath()).setProperty(REP_EXTERNAL_ID, "externalId");
         root.commit();
@@ -516,15 +492,26 @@ public class ExternalIdentityValidatorTest extends ExternalLoginTestBase {
         systemRoot.commit();
     }
 
-    private void setPasswordProtection(boolean enabled) {
-        externalPrincipalConfiguration.setParameters(ConfigurationParameters.of(externalPrincipalConfiguration.getParameters(),
-                ConfigurationParameters.of(PARAM_PROTECT_EXTERNAL_USER_PASSWORDS, enabled)));
+    private NodeBuilder externalUserWithPassword() throws Exception {
+        NodeBuilder builder = EMPTY_NODE.builder();
+        builder.child("user")
+                .setProperty(REP_EXTERNAL_ID, "externalId")
+                .setProperty(REP_PASSWORD, PasswordUtil.buildPasswordHash("password"));
+        return builder;
+    }
+
+    private void assertPasswordConstraint(NodeState before, NodeState after) {
+        EditorHook hook = new EditorHook(new ExternalIdentityValidatorProvider(true, true));
+        CommitFailedException e = assertThrows(CommitFailedException.class,
+                () -> hook.processCommit(before, after, CommitInfo.EMPTY));
+        assertEquals(CONSTRAINT, e.getType());
+        assertEquals(78, e.getCode());
     }
 
     private void assertPasswordConstraint(Root r) {
         CommitFailedException e = assertThrows(CommitFailedException.class, r::commit);
         assertEquals(CONSTRAINT, e.getType());
-        assertEquals(76, e.getCode());
+        assertEquals(78, e.getCode());
         r.refresh();
     }
 }

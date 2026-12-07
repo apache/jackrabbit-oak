@@ -48,16 +48,14 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
             73, "Property 'rep:externalId' cannot be removed as long as 'rep:externalPrincipalNames' is present.",
             74, "Attempt to add, modify or remove the system maintained property 'rep:externalId'.",
             75, "Property 'rep:externalId' may only have a single value of type STRING.",
-            76, "Attempt to set a local password on an external user.");
+            78, "Attempt to set a local password on an external user.");
 
     private final boolean isSystem;
     private final boolean protectedExternalIds;
-    private final boolean protectExternalUserPasswords;
 
-    ExternalIdentityValidatorProvider(boolean isSystem, boolean protectExternalIds, boolean protectExternalUserPasswords) {
+    ExternalIdentityValidatorProvider(boolean isSystem, boolean protectExternalIds) {
         this.isSystem = isSystem;
         this.protectedExternalIds = protectExternalIds;
-        this.protectExternalUserPasswords = protectExternalUserPasswords;
     }
 
     @Override
@@ -77,19 +75,25 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
 
         @Override
         public void propertyAdded(PropertyState after) throws CommitFailedException {
+            checkPassword(after.getName());
             checkAddModifyProperties(parent, after.getName(), after, modifiedParent);
         }
 
         @Override
         public void propertyChanged(PropertyState before, PropertyState after) throws CommitFailedException {
+            checkPassword(after.getName());
             checkAddModifyProperties(parent, before.getName(), after, modifiedParent);
         }
 
-        private void checkAddModifyProperties(@NotNull NodeState parent, @NotNull String name, @NotNull PropertyState propertyState, boolean isModify) throws CommitFailedException {
-            if (protectExternalUserPasswords && (REP_PASSWORD.equals(name) || REP_EXTERNAL_ID.equals(name))
-                    && parent.hasProperty(REP_EXTERNAL_ID) && parent.hasProperty(REP_PASSWORD)) {
-                throw new CommitFailedException(CommitFailedException.CONSTRAINT, 76, ERROR_MSGS.get(76));
+        private void checkPassword(@NotNull String name) throws CommitFailedException {
+            boolean passwordOnExternalUser = REP_PASSWORD.equals(name) && parent.hasProperty(REP_EXTERNAL_ID);
+            boolean externalIdOnUserWithPassword = REP_EXTERNAL_ID.equals(name) && parent.hasProperty(REP_PASSWORD);
+            if (passwordOnExternalUser || externalIdOnUserWithPassword) {
+                throw new CommitFailedException(CommitFailedException.CONSTRAINT, 78, ERROR_MSGS.get(78));
             }
+        }
+
+        private void checkAddModifyProperties(@NotNull NodeState parent, @NotNull String name, @NotNull PropertyState propertyState, boolean isModify) throws CommitFailedException {
             if (!RESERVED_PROPERTY_NAMES.contains(name)) {
                 return;
             }

@@ -50,7 +50,6 @@ import org.apache.jackrabbit.oak.spi.security.authentication.PreAuthenticatedLog
 import org.apache.jackrabbit.oak.spi.security.user.UserConfiguration;
 import org.apache.jackrabbit.oak.spi.security.user.UserConstants;
 import org.apache.jackrabbit.oak.spi.security.user.util.PasswordUtil;
-import org.apache.jackrabbit.oak.spi.toggle.Feature;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -64,7 +63,7 @@ import org.slf4j.LoggerFactory;
  * validation is performed:
  *
  * <ul>
- *     <li>{@link SimpleCredentials}: Authentication succeeds for local users if userID and
+ *     <li>{@link SimpleCredentials}: Authentication succeeds if userID and
  *     password match the information exposed by the {@link UserManager}.
  *     <li>{@link ImpersonationCredentials}: Authentication succeeds if the
  *     subject to be authenticated is allowed to impersonate the user identified
@@ -83,29 +82,19 @@ class UserAuthentication implements Authentication, UserConstants {
 
     public static final String PARAM_PASSWORD_EXPIRY_FOR_ADMIN = "passwordExpiryForAdmin";
 
-    // Repository marker defined by oak-auth-external, which must not be a dependency of core.
-    private static final String REP_EXTERNAL_ID = "rep:externalId";
-
     private final UserConfiguration config;
     private final Root root;
     private final String loginId;
     private final UserMonitor monitor;
-    private final Feature externalUserLocalLogin;
 
     private String userId;
     private Principal principal;
 
     UserAuthentication(@NotNull UserConfiguration config, @NotNull Root root, @Nullable String loginId) {
-        this(config, root, loginId, null);
-    }
-
-    UserAuthentication(@NotNull UserConfiguration config, @NotNull Root root, @Nullable String loginId,
-                       @Nullable Feature externalUserLocalLogin) {
         this.config = config;
         this.root = root;
         this.loginId = loginId;
         this.monitor = (config instanceof UserConfigurationImpl) ? ((UserConfigurationImpl) config).getMonitor() : UserMonitor.NOOP;
-        this.externalUserLocalLogin = externalUserLocalLogin;
     }
 
     //-----------------------------------------------------< Authentication >---
@@ -124,9 +113,6 @@ class UserAuthentication implements Authentication, UserConstants {
             }
             checkNotDisabled(user, loginId);
             if (credentials instanceof SimpleCredentials) {
-                checkSuccess(!user.hasProperty(REP_EXTERNAL_ID)
-                                || (externalUserLocalLogin != null && externalUserLocalLogin.isEnabled()),
-                        "Local password authentication is not supported for external users.");
                 SimpleCredentials creds = (SimpleCredentials) credentials;
                 Credentials userCreds = user.getCredentials();
                 if (loginId.equals(creds.getUserID()) && userCreds instanceof CredentialsImpl) {
