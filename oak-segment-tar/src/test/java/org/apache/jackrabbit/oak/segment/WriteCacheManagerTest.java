@@ -25,7 +25,10 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 
 import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.jackrabbit.oak.commons.concurrent.ExecutorCloser;
 import org.apache.jackrabbit.oak.segment.WriterCacheManager.Default;
@@ -157,11 +160,152 @@ public class WriteCacheManagerTest {
 
         manager.evictCaches(generation -> generation == 0);
         assertNull(cache.get("staged"));
-        tracker.segmentWritten(writes);
         Cache<String, RecordId> reusedGeneration = manager.getNodeCache(0, id -> true);
+        reusedGeneration.put("evicted-buffer", recordId, (byte) 1);
+        tracker.segmentWritten(writes);
+        cache.put("late", recordId, (byte) 1);
         assertNull(reusedGeneration.get("staged"));
+        assertNull(reusedGeneration.get("evicted-buffer"));
+        assertNull(reusedGeneration.get("late"));
         reusedGeneration.put("fresh", recordId, (byte) 1);
         assertEquals(recordId, reusedGeneration.get("fresh"));
+    }
+
+    @Test
+    public void purgeRunsUnlockedWithoutRevivingTheEvictedGeneration() throws Exception {
+        Default manager = new Default();
+        PendingSegmentTracker tracker = manager.pendingSegments();
+        RecordId recordId = RecordId.NULL;
+        PendingSegmentTracker.SegmentWrites writes = tracker.segmentOpened(recordId.getSegmentId(), 0);
+        manager.getStringCache(0, id -> true).put("staged", recordId);
+        manager.getStringCache(0).put("published", recordId);
+        ExecutorService other = Executors.newSingleThreadExecutor();
+        try {
+            tracker.evict(generation -> generation == 0, () -> {
+                try {
+                    // Would time out if the purge held the tracker lock.
+                    other.submit(() -> tracker.segmentWritten(writes)).get(5, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                Cache<String, RecordId> during = manager.getStringCache(0, id -> true);
+                assertNull(during.get("published"));
+                during.put("during", recordId);
+            });
+        } finally {
+            other.shutdownNow();
+        }
+        assertNull(manager.getStringCache(0).get("staged"));
+        assertNull(manager.getStringCache(0).get("during"));
+        Cache<String, RecordId> after = manager.getStringCache(0, id -> true);
+        after.put("fresh", recordId);
+        assertEquals(recordId, after.get("fresh"));
+    }
+
+    @Test
+    public void stagingBudgetIsSharedAndReleasedByAbandonedBuffers() throws InterruptedException {
+        assertEquals(8, PendingSegmentTracker.stagingBudget(1));
+        assertEquals(8, PendingSegmentTracker.stagingBudget(100));
+        assertEquals(50, PendingSegmentTracker.stagingBudget(1000));
+        assertEquals(512, PendingSegmentTracker.stagingBudget(WriterCacheManager.DEFAULT_NODE_CACHE_SIZE));
+        Default manager = new Default(RecordCache.factory(1), RecordCache.factory(1), PriorityCache.factory(1));
+        PendingSegmentTracker tracker = manager.pendingSegments();
+        Cache<String, RecordId> cache = manager.getStringCache(0, id -> true);
+        SegmentId firstId = new SegmentId(SegmentStore.EMPTY_STORE, 1, 0xa000000000000001L);
+        SegmentId secondId = new SegmentId(SegmentStore.EMPTY_STORE, 2, 0xa000000000000002L);
+        SegmentId thirdId = new SegmentId(SegmentStore.EMPTY_STORE, 3, 0xa000000000000003L);
+
+        PendingSegmentTracker.SegmentWrites first = tracker.segmentOpened(firstId, 0);
+        for (int i = 0; i < 8; i++) {
+            cache.put("first" + i, new RecordId(firstId, i));
+        }
+        PendingSegmentTracker.SegmentWrites second = tracker.segmentOpened(secondId, 0);
+        cache.put("second", new RecordId(secondId, 0));
+        assertEquals(8, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        tracker.segmentWritten(second);
+        assertNull(manager.getStringCache(0).get("second"));
+        // Drop the first buffer without publishing, like a writer discarded after a failed flush.
+        java.lang.ref.Reference.reachabilityFence(first);
+        first = null; // the interpreter would otherwise keep the local alive
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (tracker.staged(PendingSegmentTracker.Kind.STRING) > 0 && System.nanoTime() < deadline) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        assertEquals(0, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        assertNull(manager.getStringCache(0).get("first0"));
+        PendingSegmentTracker.SegmentWrites third = tracker.segmentOpened(thirdId, 0);
+        cache.put("third", new RecordId(thirdId, 0));
+        tracker.segmentWritten(third);
+        assertEquals(new RecordId(thirdId, 0), manager.getStringCache(0).get("third"));
+    }
+
+    @Test
+    public void firstAcceptedWriteWins() {
+        Default manager = new Default(RecordCache.factory(100), RecordCache.factory(100), PriorityCache.factory(64));
+        PendingSegmentTracker tracker = manager.pendingSegments();
+        SegmentId firstId = new SegmentId(SegmentStore.EMPTY_STORE, 1, 0xa000000000000001L);
+        SegmentId secondId = new SegmentId(SegmentStore.EMPTY_STORE, 2, 0xa000000000000002L);
+        PendingSegmentTracker.SegmentWrites first = tracker.segmentOpened(firstId, 0);
+        manager.getStringCache(0, id -> true).put("shared", new RecordId(firstId, 0));
+        PendingSegmentTracker.SegmentWrites second = tracker.segmentOpened(secondId, 0);
+        manager.getStringCache(0, id -> true).put("shared", new RecordId(secondId, 0));
+        assertEquals(2, tracker.staged(PendingSegmentTracker.Kind.STRING));
+
+        tracker.segmentWritten(first);
+        assertEquals(0, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        tracker.segmentWritten(second);
+        assertEquals(new RecordId(firstId, 0), manager.getStringCache(0).get("shared"));
+    }
+
+    @Test
+    public void stagingStopsAtTheWeightBudget() {
+        Default manager = new Default(RecordCache.factory(100, (key, value) -> 3 << 20),
+                RecordCache.factory(100), PriorityCache.factory(64));
+        PendingSegmentTracker tracker = manager.pendingSegments();
+        tracker.segmentOpened(RecordId.NULL.getSegmentId(), 0);
+        Cache<String, RecordId> cache = manager.getStringCache(0, id -> true);
+        cache.put("heavy", RecordId.NULL);
+        cache.put("overflow", RecordId.NULL);
+        assertEquals(1, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        assertEquals(3 << 20, manager.getStringCacheStats().estimateCurrentWeight());
+    }
+
+    @Test
+    public void stagingStopsAtTheBudget() {
+        // Budgets of 8 entries; the published caches keep everything staged.
+        Default manager = new Default(RecordCache.factory(100), RecordCache.factory(100), PriorityCache.factory(64));
+        PendingSegmentTracker tracker = manager.pendingSegments();
+        RecordId first = RecordId.NULL;
+        RecordId replacement = new RecordId(first.getSegmentId(), 4);
+        PendingSegmentTracker.SegmentWrites writes = tracker.segmentOpened(first.getSegmentId(), 0);
+        Cache<String, RecordId> stringCache = manager.getStringCache(0, id -> true);
+        Cache<String, RecordId> nodeCache = manager.getNodeCache(0, id -> true);
+        for (int i = 0; i < 7; i++) {
+            stringCache.put("filler" + i, first);
+            nodeCache.put("filler" + i, first, (byte) 1);
+        }
+        stringCache.put("first", first);
+        stringCache.put("first", replacement);
+        stringCache.put("overflow", first);
+        nodeCache.put("node", first, (byte) 1);
+        nodeCache.put("overflow", first, (byte) 1);
+        assertEquals(replacement, stringCache.get("first"));
+        assertNull(stringCache.get("overflow"));
+        assertEquals(first, nodeCache.get("node"));
+        assertNull(nodeCache.get("overflow"));
+        // Staged entries and their hits count towards the deduplication cache stats.
+        assertEquals(8, manager.getStringCacheStats().getElementCount());
+        assertEquals(1, manager.getStringCacheStats().getHitCount());
+        assertEquals(1, manager.getStringCacheStats().getMissCount());
+        assertEquals(1, manager.getNodeCacheStats().getHitCount());
+
+        tracker.segmentWritten(writes);
+        assertEquals(replacement, manager.getStringCache(0).get("first"));
+        assertNull(manager.getStringCache(0).get("overflow"));
+        assertEquals(first, manager.getNodeCache(0).get("node"));
+        assertNull(manager.getNodeCache(0).get("overflow"));
     }
 
     @Test

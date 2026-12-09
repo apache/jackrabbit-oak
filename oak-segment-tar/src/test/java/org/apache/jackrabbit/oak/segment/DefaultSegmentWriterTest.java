@@ -231,7 +231,7 @@ public class DefaultSegmentWriterTest {
     }
 
     @Test
-    public void pendingCopyDoesNotHideAnAppendedEntry() throws IOException {
+    public void firstAppendedCopyWinsOverPendingCopies() throws IOException {
         DefaultSegmentWriterBuilder builder = defaultSegmentWriterBuilder("shared");
         DefaultSegmentWriter first = builder.build(store.fileStore());
         DefaultSegmentWriter second = builder.build(store.fileStore());
@@ -242,7 +242,7 @@ public class DefaultSegmentWriterTest {
         first.flush();
         assertEquals(original, second.writeString(HELLO_WORLD));
         second.flush();
-        assertEquals(copy, first.writeString(HELLO_WORLD));
+        assertEquals(original, first.writeString(HELLO_WORLD));
     }
 
     @Test

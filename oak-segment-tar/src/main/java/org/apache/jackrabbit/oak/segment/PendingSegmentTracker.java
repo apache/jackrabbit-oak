@@ -16,12 +16,21 @@
  */
 package org.apache.jackrabbit.oak.segment;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -29,11 +38,19 @@ import org.jetbrains.annotations.Nullable;
 /** Publishes deduplication entries to the shared caches only after a successful segment write. */
 final class PendingSegmentTracker {
 
+    // Entries staged across all buffers, per record type, as a share of the published capacity.
+    private static final int STAGING_PERCENT = 5;
+    private static final int MIN_STAGED = 8;
+    private static final int MAX_STAGED = 512;
+    // Estimated heap weight staged across all buffers, per record type.
+    private static final long MAX_STAGED_WEIGHT = 4L << 20; // 4 MiB
+
     enum Kind { STRING, TEMPLATE, NODE }
 
     private record Key(Kind kind, Object value) { }
 
-    private record Entry<K>(Cache<K, RecordId> cache, K key, RecordId id, @Nullable Byte cost) {
+    private record Entry<K>(int generation, Object token, Cache<K, RecordId> cache, K key, RecordId id,
+            @Nullable Byte cost, int weight) {
         void publish() {
             if (cost == null) {
                 cache.put(key, id);
@@ -45,75 +62,185 @@ final class PendingSegmentTracker {
 
     static final class SegmentWrites {
         private final SegmentId id;
-        private final int generation;
-        private Map<Key, Entry<?>> entries = new HashMap<>();
+        private Staging staging;
 
-        private SegmentWrites(SegmentId id, int generation) {
+        private SegmentWrites(SegmentId id) {
             this.id = id;
+        }
+    }
+
+    /**
+     * A buffer's staged entries. Held strongly until released, so that a buffer dropped
+     * without publishing (e.g. after a failed flush in the global pool) is enqueued once
+     * collected and returns its entries to the budget.
+     */
+    private static final class Staging extends WeakReference<SegmentWrites> {
+        private final int generation;
+        private final Map<Key, Entry<?>> entries = new HashMap<>();
+        private boolean released;
+
+        private Staging(SegmentWrites writes, int generation, ReferenceQueue<SegmentWrites> queue) {
+            super(writes, queue);
             this.generation = generation;
         }
     }
 
-    // Only the buffer owns its staged entries (at most one per cached record). A cleared
-    // value still marks the segment as unwritten while any late put can hold its ID.
-    private final Map<SegmentId, WeakReference<SegmentWrites>> pending = new WeakHashMap<>();
+    // A released value still marks the segment as unwritten while any late put can hold its ID.
+    private final Map<SegmentId, Staging> pending = new WeakHashMap<>();
+    private final Set<Staging> live = new HashSet<>();
+    private final ReferenceQueue<SegmentWrites> abandoned = new ReferenceQueue<>();
+    // Buffers staging each key, so that the first accepted write wins and later ones stay isolated.
+    private final Map<Key, List<Staging>> stagers = new HashMap<>();
+    private final int[] stagedCount = new int[Kind.values().length];
+    private final long[] stagedWeight = new long[Kind.values().length];
+    // One identity token per use of a generation number: a retry after eviction gets a new
+    // token, so wrappers of the evicted attempt stay invalid. Removed under this monitor.
+    private final Map<Integer, Object> tokens = new ConcurrentHashMap<>();
+    // Generations being purged: wrappers created meanwhile could capture stale published caches.
+    private final List<IntPredicate> evicting = new CopyOnWriteArrayList<>();
     // shortcut: probe only the last opened buffer on this thread; resolve through the
     // write handler if interleaved buffers make these misses significant.
     private final ThreadLocal<WeakReference<SegmentWrites>> recent = new ThreadLocal<>();
 
     synchronized SegmentWrites segmentOpened(@NotNull SegmentId id, int generation) {
-        SegmentWrites writes = new SegmentWrites(id, generation);
-        WeakReference<SegmentWrites> reference = new WeakReference<>(writes);
-        pending.put(id, reference);
-        recent.set(reference);
+        drainAbandoned();
+        SegmentWrites writes = new SegmentWrites(id);
+        writes.staging = new Staging(writes, generation, abandoned);
+        live.add(writes.staging);
+        pending.put(id, writes.staging);
+        recent.set(writes.staging);
         return writes;
     }
 
-    void segmentWritten(@NotNull SegmentWrites writes) {
-        Map<Key, Entry<?>> entries;
-        synchronized (this) {
-            pending.remove(writes.id);
-            entries = writes.entries;
-            writes.entries = Map.of();
-        }
+    synchronized void segmentWritten(@NotNull SegmentWrites writes) {
+        pending.remove(writes.id);
         if (recentWrites() == writes) {
             recent.remove();
         }
-        for (Entry<?> entry : entries.values()) {
-            entry.publish();
+        Staging staging = writes.staging;
+        try {
+            for (Map.Entry<Key, Entry<?>> staged : staging.entries.entrySet()) {
+                Entry<?> entry = staged.getValue();
+                if (isCurrent(entry.generation(), entry.token())) {
+                    entry.publish();
+                    for (Staging other : List.copyOf(stagers.get(staged.getKey()))) {
+                        if (other != staging && other.generation == staging.generation) {
+                            unstage(other, staged.getKey());
+                        }
+                    }
+                }
+            }
+        } finally {
+            release(staging);
         }
     }
 
-    synchronized void evict(@NotNull IntPredicate generations) {
-        for (WeakReference<SegmentWrites> reference : pending.values()) {
-            SegmentWrites writes = reference.get();
-            if (writes != null && generations.test(writes.generation)) {
-                writes.entries.clear();
+    static int stagingBudget(int capacity) {
+        return Math.max(MIN_STAGED, Math.min(MAX_STAGED, capacity / 100 * STAGING_PERCENT));
+    }
+
+    synchronized int staged(Kind kind) {
+        drainAbandoned();
+        return stagedCount[kind.ordinal()];
+    }
+
+    synchronized long stagedWeight(Kind kind) {
+        drainAbandoned();
+        return stagedWeight[kind.ordinal()];
+    }
+
+    private void stage(Staging staging, Key key, Entry<?> entry) {
+        Entry<?> old = staging.entries.put(key, entry);
+        int kind = key.kind().ordinal();
+        stagedWeight[kind] += entry.weight() - (old == null ? 0 : old.weight());
+        if (old == null) {
+            stagedCount[kind]++;
+            stagers.merge(key, List.of(staging), (a, b) -> {
+                List<Staging> both = new ArrayList<>(a);
+                both.addAll(b);
+                return both;
+            });
+        }
+    }
+
+    private void unstage(Staging staging, Key key) {
+        Entry<?> old = staging.entries.remove(key);
+        if (old != null) {
+            int kind = key.kind().ordinal();
+            stagedCount[kind]--;
+            stagedWeight[kind] -= old.weight();
+            stagers.computeIfPresent(key, (k, list) -> {
+                List<Staging> rest = new ArrayList<>(list);
+                rest.remove(staging);
+                return rest.isEmpty() ? null : rest;
+            });
+        }
+    }
+
+    private void release(Staging staging) {
+        if (live.remove(staging)) {
+            staging.released = true;
+            for (Key key : List.copyOf(staging.entries.keySet())) {
+                unstage(staging, key);
             }
         }
     }
 
-    private void put(Key key, Entry<?> entry) {
-        if (!stage(key, entry)) {
-            entry.publish();
+    private void drainAbandoned() {
+        for (Reference<? extends SegmentWrites> ref; (ref = abandoned.poll()) != null; ) {
+            release((Staging) ref);
         }
     }
 
-    private synchronized boolean stage(Key key, Entry<?> entry) {
-        WeakReference<SegmentWrites> reference = pending.get(entry.id().getSegmentId());
-        if (reference == null) {
-            return false;
+    /**
+     * Publication checks the token under this monitor, so retiring it here first lets
+     * the purge run without blocking writers.
+     */
+    void evict(@NotNull IntPredicate matches, @NotNull Runnable purgePublished) {
+        evicting.add(matches);
+        try {
+            retire(matches);
+            purgePublished.run();
+        } finally {
+            evicting.remove(matches);
         }
-        SegmentWrites writes = reference.get();
-        if (writes != null) {
-            writes.entries.put(key, entry);
+    }
+
+    private synchronized void retire(IntPredicate matches) {
+        tokens.keySet().removeIf(matches::test);
+        for (Staging staging : List.copyOf(live)) {
+            if (matches.test(staging.generation)) {
+                // Conservative: the buffer caches nothing more, losing only dedup hits until replaced.
+                release(staging);
+            }
         }
-        return true;
+    }
+
+    private boolean isCurrent(int generation, Object token) {
+        return tokens.get(generation) == token;
+    }
+
+    private synchronized void put(Key key, Entry<?> entry, int budget) {
+        if (!isCurrent(entry.generation(), entry.token())) {
+            return;
+        }
+        drainAbandoned();
+        Staging staging = pending.get(entry.id().getSegmentId());
+        if (staging == null) {
+            entry.publish();
+            return;
+        }
+        int kind = key.kind().ordinal();
+        // When the budget is full, skip caching; never publish an unwritten record.
+        if (!staging.released && (staging.entries.containsKey(key)
+                || stagedCount[kind] < budget && stagedWeight[kind] + entry.weight() <= MAX_STAGED_WEIGHT)) {
+            stage(staging, key, entry);
+        }
     }
 
     @Nullable
     private synchronized RecordId get(SegmentWrites writes, Key key) {
-        Entry<?> entry = writes.entries.get(key);
+        Entry<?> entry = writes.staging.entries.get(key);
         return entry == null ? null : entry.id();
     }
 
@@ -127,29 +254,46 @@ final class PendingSegmentTracker {
         return writes;
     }
 
-    <K> Cache<K, RecordId> stagingCache(@NotNull Cache<K, RecordId> published, @NotNull Kind kind,
-                                       @NotNull Predicate<SegmentId> canReusePending) {
+    <K> Cache<K, RecordId> stagingCache(int generation, Supplier<Cache<K, RecordId>> factory,
+            Kind kind, Predicate<SegmentId> canReusePending) {
+        // Take the token before the cache: a token older than an eviction is retired by it.
+        Object current = tokens.computeIfAbsent(generation, ignored -> new Object());
+        Cache<K, RecordId> published = factory.get();
+        if (published instanceof RecordCache<?> records && !records.isEnabled()) {
+            return published;
+        }
+        int limit = stagingBudget(published.capacity());
+        // A token never registered is never current.
+        Object token = evicting.stream().anyMatch(matches -> matches.test(generation)) ? new Object() : current;
         return new Cache<>() {
             @Override
             public void put(@NotNull K key, @NotNull RecordId id) {
-                PendingSegmentTracker.this.put(new Key(kind, key), new Entry<>(published, key, id, null));
+                PendingSegmentTracker.this.put(new Key(kind, key), new Entry<>(generation, token, published, key, id, null, published.weigh(key, id)), limit);
             }
 
             @Override
             public void put(@NotNull K key, @NotNull RecordId id, byte cost) {
-                PendingSegmentTracker.this.put(new Key(kind, key), new Entry<>(published, key, id, cost));
+                PendingSegmentTracker.this.put(new Key(kind, key), new Entry<>(generation, token, published, key, id, cost, published.weigh(key, id)), limit);
             }
 
             @Override
             @Nullable
             public RecordId get(@NotNull K key) {
+                if (!isCurrent(generation, token)) {
+                    return null;
+                }
                 RecordId id = published.get(key);
                 if (id != null) {
                     return id;
                 }
                 SegmentWrites writes = recentWrites();
-                return writes != null && canReusePending.test(writes.id)
-                        ? PendingSegmentTracker.this.get(writes, new Key(kind, key)) : null;
+                if (writes != null && canReusePending.test(writes.id)) {
+                    id = PendingSegmentTracker.this.get(writes, new Key(kind, key));
+                    if (id != null) {
+                        published.pendingHit();
+                    }
+                }
+                return id;
             }
         };
     }

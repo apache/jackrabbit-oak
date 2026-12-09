@@ -127,25 +127,34 @@ public abstract class WriterCacheManager {
     public abstract Cache<String, RecordId> getNodeCache(int generation);
 
     Cache<String, RecordId> getStringCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
-        return stagingCache(getStringCache(generation), PendingSegmentTracker.Kind.STRING, canReusePending);
+        return stagingCache(generation, () -> getStringCache(generation), PendingSegmentTracker.Kind.STRING,
+                canReusePending);
     }
 
     Cache<Template, RecordId> getTemplateCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
-        return stagingCache(getTemplateCache(generation), PendingSegmentTracker.Kind.TEMPLATE, canReusePending);
+        return stagingCache(generation, () -> getTemplateCache(generation), PendingSegmentTracker.Kind.TEMPLATE,
+                canReusePending);
     }
 
     Cache<String, RecordId> getNodeCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
-        return stagingCache(getNodeCache(generation), PendingSegmentTracker.Kind.NODE, canReusePending);
+        return stagingCache(generation, () -> getNodeCache(generation), PendingSegmentTracker.Kind.NODE,
+                canReusePending);
     }
 
-    private <K> Cache<K, RecordId> stagingCache(@NotNull Cache<K, RecordId> cache,
-                                               @NotNull PendingSegmentTracker.Kind kind,
-                                               @Nullable Predicate<SegmentId> canReusePending) {
-        if (pendingSegments == null || canReusePending == null
-                || (cache instanceof RecordCache<?> records && !records.isEnabled())) {
-            return cache;
+    private <K> Cache<K, RecordId> stagingCache(int generation, Supplier<Cache<K, RecordId>> cache,
+            PendingSegmentTracker.Kind kind, @Nullable Predicate<SegmentId> canReusePending) {
+        if (pendingSegments == null || canReusePending == null) {
+            return cache.get();
         }
-        return pendingSegments.stagingCache(cache, kind, canReusePending);
+        return pendingSegments.stagingCache(generation, cache, kind, canReusePending);
+    }
+
+    final long staged(PendingSegmentTracker.Kind kind) {
+        return pendingSegments == null ? 0 : pendingSegments.staged(kind);
+    }
+
+    final long stagedWeight(PendingSegmentTracker.Kind kind) {
+        return pendingSegments == null ? 0 : pendingSegments.stagedWeight(kind);
     }
 
     /**
@@ -376,25 +385,44 @@ public abstract class WriterCacheManager {
                 public RecordId get(@NotNull String stableId) {
                     return nodeCache().get(stableId, generation);
                 }
+
+                @Override
+                public int capacity() {
+                    return nodeCache().capacity();
+                }
+
+                @Override
+                public int weigh(@NotNull String stableId, @NotNull RecordId recordId) {
+                    return nodeCache().weigh(stableId, recordId);
+                }
+
+                @Override
+                public void pendingHit() {
+                    nodeCache().pendingHit();
+                }
             };
         }
 
         @Nullable
         @Override
         public CacheStatsMBean getStringCacheStats() {
-            return new RecordCacheStats("String deduplication cache stats",
-                    accumulateRecordCacheStats(stringCaches),
-                    accumulateRecordCacheSizes(stringCaches),
-                    accumulateRecordCacheWeights(stringCaches));
+            return recordCacheStats("String deduplication cache stats", stringCaches,
+                    PendingSegmentTracker.Kind.STRING);
         }
 
         @Nullable
         @Override
         public CacheStatsMBean getTemplateCacheStats() {
-            return new RecordCacheStats("Template deduplication cache stats",
-                    accumulateRecordCacheStats(templateCaches),
-                    accumulateRecordCacheSizes(templateCaches),
-                    accumulateRecordCacheWeights(templateCaches));
+            return recordCacheStats("Template deduplication cache stats", templateCaches,
+                    PendingSegmentTracker.Kind.TEMPLATE);
+        }
+
+        private <T> RecordCacheStats recordCacheStats(String name, Iterable<RecordCache<T>> caches,
+                PendingSegmentTracker.Kind kind) {
+            Supplier<Long> sizes = accumulateRecordCacheSizes(caches);
+            Supplier<Long> weights = accumulateRecordCacheWeights(caches);
+            return new RecordCacheStats(name, accumulateRecordCacheStats(caches),
+                    () -> sizes.get() + staged(kind), () -> weights.get() + stagedWeight(kind));
         }
 
         @NotNull
@@ -438,8 +466,8 @@ public abstract class WriterCacheManager {
         public CacheStatsMBean getNodeCacheStats() {
             return new RecordCacheStats("Node deduplication cache stats",
                     () -> nodeCache().getStats(),
-                    () -> nodeCache().size(),
-                    () -> nodeCache().estimateCurrentWeight());
+                    () -> nodeCache().size() + staged(PendingSegmentTracker.Kind.NODE),
+                    () -> nodeCache().estimateCurrentWeight() + stagedWeight(PendingSegmentTracker.Kind.NODE));
         }
 
         /**
@@ -448,9 +476,14 @@ public abstract class WriterCacheManager {
          */
         protected final void evictCaches(Predicate<Integer> generations) {
             PendingSegmentTracker pending = pendingSegments();
-            if (pending != null) {
-                pending.evict(generations::test);
+            if (pending == null) {
+                purgePublished(generations);
+            } else {
+                pending.evict(generations::test, () -> purgePublished(generations));
             }
+        }
+
+        private void purgePublished(Predicate<Integer> generations) {
             stringCaches.evictGenerations(generations);
             templateCaches.evictGenerations(generations);
             nodeCache().purgeGenerations(generations);
