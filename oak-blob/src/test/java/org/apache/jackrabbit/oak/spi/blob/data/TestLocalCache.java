@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -428,6 +429,45 @@ public class TestLocalCache extends TestCase {
         assertTrue(Files.exists(directory.resolve("a4")));
     }
 
+    public void testOversizedStartupPreservesForegroundReadsAndPurgesOnce() throws Exception {
+        Path directory = Path.of(cacheDirPath).toAbsolutePath();
+        for (int i = 0; i < 24; i++) {
+            Files.write(directory.resolve("cold" + i), new byte[100]);
+        }
+        AtomicInteger purges = new AtomicInteger();
+        try (StartupScanPause pause = new StartupScanPause(directory)) {
+            LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, createPendingUploadCache()) {
+                @Override
+                synchronized void setPurgeMode(boolean purgeMode) {
+                    super.setPurgeMode(purgeMode);
+                    if (purgeMode) {
+                        purges.incrementAndGet();
+                    }
+                }
+            };
+            try {
+                pause.awaitSnapshot();
+                try (InputStream stored = cache.store("new", new ByteArrayInputStream(new byte[70]));
+                     InputStream existing = cache.getIfStored("cold0")) {
+                    assertNotNull(existing);
+                    pause.release();
+                    cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+                    awaitPurge(cache);
+                    assertEquals(70, stored.readAllBytes().length);
+                    assertEquals(100, existing.readAllBytes().length);
+                }
+                assertEquals("An oversized startup should schedule one purge", 1, purges.get());
+                try (var files = Files.list(directory)) {
+                    assertEquals("The 280-byte resize target leaves room for one cold file", 3L, files.count());
+                }
+            } finally {
+                pause.release();
+                cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+                awaitPurge(cache);
+            }
+        }
+    }
+
     public void testStartupReportsFailure() throws Exception {
         Path missing = Path.of(cacheDirPath).resolve("missing");
         var cacheLogger = (ch.qos.logback.classic.Logger) LocalCache.LOG;
@@ -493,10 +533,14 @@ public class TestLocalCache extends TestCase {
     }
 
     private LocalCache createPurgeCache() throws IOException, ClassNotFoundException {
+        return new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, createPendingUploadCache());
+    }
+
+    private AsyncUploadCache createPendingUploadCache() throws IOException, ClassNotFoundException {
         AsyncUploadCache pendingFiles = new AsyncUploadCache();
         pendingFiles.init(tempDirPath, cacheDirPath, 100);
         pendingFiles.reset();
-        return new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, pendingFiles);
+        return pendingFiles;
     }
 
     private static void store(LocalCache cache, String key, int size) throws IOException {

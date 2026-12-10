@@ -292,7 +292,7 @@ public class LocalCache {
         } else {
             // touch entry in LRU caches
             f.setLastModified(System.currentTimeMillis());
-            cache.get(fileName);
+            cache.recordAccess(fileName, f);
             return f;
         }
     }
@@ -538,10 +538,29 @@ public class LocalCache {
             }
         }
         
-        synchronized void restore(String fileName, File file) {
-            // containsKey does not move an entry in the access-ordered map.
-            if (!containsKey(fileName) && file.isFile()) {
-                insert(fileName, file.length());
+        synchronized void restore(Map<String, File> files) {
+            Map<String, Long> restored = new LinkedHashMap<>();
+            files.forEach((name, file) -> {
+                if (!containsKey(name) && file.isFile()) {
+                    restored.put(name, file.length());
+                }
+            });
+            if (!restored.isEmpty()) {
+                // Restoring a file is not an access. Evict it before files used during startup.
+                Map<String, Long> foreground = new LinkedHashMap<>(this);
+                super.clear();
+                restored.forEach(this::insert);
+                super.putAll(foreground);
+            }
+        }
+
+        void recordAccess(String fileName, File file) {
+            if (!purgeMode) {
+                synchronized (this) {
+                    if (!purgeMode && super.get(fileName) == null && !initialization.isDone() && file.isFile()) {
+                        insert(fileName, file.length());
+                    }
+                }
             }
         }
 
@@ -654,6 +673,7 @@ public class LocalCache {
             tmpPath = tmpPath.replace("\\", "/");
             LOG.debug("tmp path [{}]", tmpPath); 
             long time = System.currentTimeMillis();
+            Map<String, File> files = new LinkedHashMap<>();
             int count = 0;
             for (File f : allFiles) {
                 if (f.exists()) {
@@ -674,8 +694,7 @@ public class LocalCache {
                     if (name.startsWith("/") || name.startsWith("\\")) {
                         name = name.substring(1);
                     }
-                    cache.restore(name, f);
-                    tryPurge();
+                    files.put(name, f);
                     long now = System.currentTimeMillis();
                     if (now > time + 10000) {
                         LOG.info("Processed {" + (count) + "}/{" + allFiles.size() + "}");
@@ -683,6 +702,8 @@ public class LocalCache {
                     }
                 }
             }
+            cache.restore(files);
+            tryPurge();
             LOG.debug(
                 "Processed [{}]/[{}], currentSizeInBytes = [{}], maxSizeInBytes = [{}], cache.filecount = [{}]",
                 new Object[] { count, allFiles.size(),
