@@ -18,6 +18,7 @@ package org.apache.jackrabbit.oak.segment;
 
 import org.apache.commons.lang3.RandomStringUtils;
 import java.nio.ByteBuffer;
+import org.apache.jackrabbit.oak.plugins.blob.BlobStoreBlob;
 import org.apache.jackrabbit.oak.segment.file.FileStore;
 import org.apache.jackrabbit.oak.segment.file.FileStoreBuilder;
 import org.apache.jackrabbit.oak.segment.file.tar.SegmentTarManager;
@@ -81,6 +82,11 @@ public class FailedFlushTest {
 
     @Test
     public void repeatedFlushFailure() throws Exception {
+        WriterCacheManager.Default cacheManager = new WriterCacheManager.Default();
+        writer = defaultSegmentWriterBuilder("retry").withoutWriterPool().with(cacheManager).build(store);
+        Cache<String, RecordId> sharedCache = cacheManager.getStringCache(0);
+        String value = "publish on retry";
+        RecordId original = writer.writeString(value);
         for (int i = 0; i < 1000; i++) {
             writer.writeString(randomStrings.nextAlphanumeric(16));
         }
@@ -98,11 +104,13 @@ public class FailedFlushTest {
                 // expected
             }
         }
+        assertNull(sharedCache.get(value));
         failBeforeSegmentWrite = false;
 
         // Without the fix for OAK-11807 this flush would continue to
         // fail with an IllegalStateException.
         writer.flush();
+        assertEquals(original, sharedCache.get(value));
     }
 
     @Test
@@ -164,6 +172,27 @@ public class FailedFlushTest {
         }
         failBeforeSegmentWrite = false;
         consumer.flush();
+    }
+
+    @Test
+    public void longBlobIdCanBeWrittenAfterFailedAppend() throws Exception {
+        WriterCacheManager.Default cacheManager = new WriterCacheManager.Default();
+        DefaultSegmentWriter producer = defaultSegmentWriterBuilder("producer").withWriterPool()
+                .with(cacheManager).build(store);
+        DefaultSegmentWriter consumer = defaultSegmentWriterBuilder("consumer").with(cacheManager).build(store);
+        String blobId = "a".repeat(Segment.BLOB_ID_SMALL_LIMIT);
+        BlobStoreBlob blob = new BlobStoreBlob(null, blobId);
+        producer.writeBlob(blob);
+
+        failBeforeSegmentWrite = true;
+        IOException failure = assertThrows(IOException.class, producer::flush);
+        assertEquals("Simulated failure before segment write", failure.getMessage());
+        assertNull(cacheManager.getStringCache(0).get(blobId));
+        failBeforeSegmentWrite = false;
+
+        RecordId recovered = consumer.writeBlob(blob);
+        consumer.flush();
+        assertEquals(blobId, store.getReader().readBlob(recovered).getBlobId());
     }
 
     private FileStore createFileStore() throws Exception {

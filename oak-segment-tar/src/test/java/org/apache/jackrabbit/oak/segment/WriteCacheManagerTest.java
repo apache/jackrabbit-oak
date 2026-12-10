@@ -205,9 +205,9 @@ public class WriteCacheManagerTest {
     @Test
     public void stagingBudgetIsSharedAndReleasedByAbandonedBuffers() throws InterruptedException {
         assertEquals(8, PendingSegmentTracker.stagingBudget(1));
-        assertEquals(8, PendingSegmentTracker.stagingBudget(100));
-        assertEquals(50, PendingSegmentTracker.stagingBudget(1000));
-        assertEquals(512, PendingSegmentTracker.stagingBudget(WriterCacheManager.DEFAULT_NODE_CACHE_SIZE));
+        assertEquals(25, PendingSegmentTracker.stagingBudget(100));
+        assertEquals(3750, PendingSegmentTracker.stagingBudget(15000));
+        assertEquals(4096, PendingSegmentTracker.stagingBudget(Integer.MAX_VALUE));
         Default manager = new Default(RecordCache.factory(1), RecordCache.factory(1), PriorityCache.factory(1));
         PendingSegmentTracker tracker = manager.pendingSegments();
         Cache<String, RecordId> cache = manager.getStringCache(0, id -> true);
@@ -261,21 +261,26 @@ public class WriteCacheManagerTest {
 
     @Test
     public void stagingStopsAtTheWeightBudget() {
-        Default manager = new Default(RecordCache.factory(100, (key, value) -> 3 << 20),
+        RecordId original = RecordId.NULL;
+        RecordId oversized = new RecordId(original.getSegmentId(), 4);
+        Default manager = new Default(RecordCache.factory(100, (key, value) -> (value.equals(oversized) ? 5 : 3) << 20),
                 RecordCache.factory(100), PriorityCache.factory(64));
         PendingSegmentTracker tracker = manager.pendingSegments();
-        tracker.segmentOpened(RecordId.NULL.getSegmentId(), 0);
+        PendingSegmentTracker.SegmentWrites writes = tracker.segmentOpened(original.getSegmentId(), 0);
         Cache<String, RecordId> cache = manager.getStringCache(0, id -> true);
-        cache.put("heavy", RecordId.NULL);
-        cache.put("overflow", RecordId.NULL);
+        cache.put("heavy", original);
+        cache.put("heavy", oversized);
+        cache.put("overflow", original);
         assertEquals(1, tracker.staged(PendingSegmentTracker.Kind.STRING));
         assertEquals(3 << 20, manager.getStringCacheStats().estimateCurrentWeight());
+        tracker.segmentWritten(writes);
+        assertEquals(original, manager.getStringCache(0).get("heavy"));
     }
 
     @Test
     public void stagingStopsAtTheBudget() {
         // Budgets of 8 entries; the published caches keep everything staged.
-        Default manager = new Default(RecordCache.factory(100), RecordCache.factory(100), PriorityCache.factory(64));
+        Default manager = new Default(RecordCache.factory(32), RecordCache.factory(32), PriorityCache.factory(32));
         PendingSegmentTracker tracker = manager.pendingSegments();
         RecordId first = RecordId.NULL;
         RecordId replacement = new RecordId(first.getSegmentId(), 4);

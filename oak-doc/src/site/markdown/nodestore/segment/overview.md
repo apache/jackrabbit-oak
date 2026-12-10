@@ -78,14 +78,14 @@ segment has been written to the archive or, for single-buffer and thread-specifi
 writers, from the same active segment. The global pool requires a completed
 write because it can replace a buffer while it is being flushed. Pending entries
 are kept with their buffer and published to the shared deduplication caches only
-after the segment store reports a successful write. This prevents forward
+after the segment store accepts the write. This prevents forward
 references from these caches without forcing a disk sync or advancing the
 durable journal. Other record reuse paths are unchanged. Set
 `-Doak.segmentNodeStore.preventDeduplicationForwardReferences=false` before
 starting the store to restore the previous behavior.
 
-All active buffers share one staging budget per record type: 5% of the configured
-deduplication cache capacity, at least 8 and at most 512 entries, and at most 4 MiB of
+All active buffers share one staging budget per record type: 25% of the configured
+deduplication cache capacity, at least 8 and at most 4,096 entries, and at most 4 MiB of
 estimated heap. Once the budget is reached, a new key is not cached until staged
 entries are published, evicted, or released by a buffer that is discarded without
 publishing (for example, after a failed flush); this does not affect the record write.

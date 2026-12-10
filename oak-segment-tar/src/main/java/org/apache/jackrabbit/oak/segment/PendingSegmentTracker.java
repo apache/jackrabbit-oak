@@ -39,9 +39,9 @@ import org.jetbrains.annotations.Nullable;
 final class PendingSegmentTracker {
 
     // Entries staged across all buffers, per record type, as a share of the published capacity.
-    private static final int STAGING_PERCENT = 5;
+    private static final int STAGING_PERCENT = 25;
     private static final int MIN_STAGED = 8;
-    private static final int MAX_STAGED = 512;
+    private static final int MAX_STAGED = 4096;
     // Estimated heap weight staged across all buffers, per record type.
     private static final long MAX_STAGED_WEIGHT = 4L << 20; // 4 MiB
 
@@ -76,7 +76,8 @@ final class PendingSegmentTracker {
      */
     private static final class Staging extends WeakReference<SegmentWrites> {
         private final int generation;
-        private final Map<Key, Entry<?>> entries = new HashMap<>();
+        // Mutations hold the tracker monitor; pending lookups need not take it.
+        private final Map<Key, Entry<?>> entries = new ConcurrentHashMap<>();
         private boolean released;
 
         private Staging(SegmentWrites writes, int generation, ReferenceQueue<SegmentWrites> queue) {
@@ -136,7 +137,7 @@ final class PendingSegmentTracker {
     }
 
     static int stagingBudget(int capacity) {
-        return Math.max(MIN_STAGED, Math.min(MAX_STAGED, capacity / 100 * STAGING_PERCENT));
+        return (int) Math.max(MIN_STAGED, Math.min(MAX_STAGED, (long) capacity * STAGING_PERCENT / 100));
     }
 
     synchronized int staged(Kind kind) {
@@ -231,15 +232,17 @@ final class PendingSegmentTracker {
             return;
         }
         int kind = key.kind().ordinal();
+        Entry<?> previous = staging.entries.get(key);
+        long addedWeight = (long) entry.weight() - (previous == null ? 0 : previous.weight());
         // When the budget is full, skip caching; never publish an unwritten record.
-        if (!staging.released && (staging.entries.containsKey(key)
-                || stagedCount[kind] < budget && stagedWeight[kind] + entry.weight() <= MAX_STAGED_WEIGHT)) {
+        if (!staging.released && (previous != null || stagedCount[kind] < budget)
+                && stagedWeight[kind] + addedWeight <= MAX_STAGED_WEIGHT) {
             stage(staging, key, entry);
         }
     }
 
     @Nullable
-    private synchronized RecordId get(SegmentWrites writes, Key key) {
+    private RecordId get(SegmentWrites writes, Key key) {
         Entry<?> entry = writes.staging.entries.get(key);
         return entry == null ? null : entry.id();
     }
@@ -254,6 +257,17 @@ final class PendingSegmentTracker {
         return writes;
     }
 
+    private Object tokenDuringEviction(int generation, Object current) {
+        if (!evicting.isEmpty()) {
+            for (IntPredicate matches : evicting) {
+                if (matches.test(generation)) {
+                    return new Object();
+                }
+            }
+        }
+        return current;
+    }
+
     <K> Cache<K, RecordId> stagingCache(int generation, Supplier<Cache<K, RecordId>> factory,
             Kind kind, Predicate<SegmentId> canReusePending) {
         // Take the token before the cache: a token older than an eviction is retired by it.
@@ -264,7 +278,7 @@ final class PendingSegmentTracker {
         }
         int limit = stagingBudget(published.capacity());
         // A token never registered is never current.
-        Object token = evicting.stream().anyMatch(matches -> matches.test(generation)) ? new Object() : current;
+        Object token = tokenDuringEviction(generation, current);
         return new Cache<>() {
             @Override
             public void put(@NotNull K key, @NotNull RecordId id) {
