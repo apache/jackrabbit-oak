@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.HashMap;
@@ -36,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import ch.qos.logback.classic.Level;
@@ -389,7 +391,7 @@ public class TestLocalCache extends TestCase {
         // Give the first two files encountered during the scan the newest timestamps.
         for (File file : FileUtils.listFiles(directory.toFile(), null, true)) {
             Path path = file.toPath();
-            FileTime modified = FileTime.from(newest.minusSeconds(age++));
+            FileTime modified = FileTime.from(newest.minusSeconds(3600L * age++));
             Files.setLastModifiedTime(path, modified);
             if (age <= 2) {
                 expectedSurvivors.put(path, modified);
@@ -455,6 +457,74 @@ public class TestLocalCache extends TestCase {
         try (var files = Files.list(directory)) {
             assertEquals("A scheduled purge must not delete files after close", 4L, files.count());
         }
+    }
+
+    public void testStartupMetadataLeavesCacheAvailableAndCountsDiscoveredFiles() throws Exception {
+        Path directory = Path.of(cacheDirPath);
+        Files.write(directory.resolve("cold1"), new byte[260]);
+        Files.write(directory.resolve("cold2"), new byte[260]);
+        AtomicReference<File> first = new AtomicReference<>();
+        AtomicReference<File> second = new AtomicReference<>();
+        CountDownLatch readingMetadata = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, createPendingUploadCache()) {
+            @Override
+            BasicFileAttributes readCacheFileAttributes(File file) throws IOException {
+                BasicFileAttributes attributes = super.readCacheFileAttributes(file);
+                if (!first.compareAndSet(null, file)) {
+                    second.set(file);
+                    readingMetadata.countDown();
+                    try {
+                        assertTrue("Metadata read was not released", resume.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(e);
+                    }
+                }
+                return attributes;
+            }
+        };
+        ExecutorService foreground = Executors.newSingleThreadExecutor();
+        try {
+            assertTrue("Startup did not reach the second file", readingMetadata.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            foreground.submit(() -> {
+                store(cache, "too-large", 160);
+                assertFalse("Discovered bytes must count toward admission", Files.exists(directory.resolve("too-large")));
+                assertEquals(Long.valueOf(260), cache.getFileLength(first.get().getName()));
+                store(cache, "small", 100);
+                assertTrue("A file opened during startup must only count once", Files.exists(directory.resolve("small")));
+                cache.delete(second.get().getName());
+                return null;
+            }).get(WAIT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            resume.countDown();
+            foreground.shutdownNow();
+            cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+            awaitPurge(cache);
+        }
+        assertNull("A file deleted after its metadata was read must not be restored",
+                cache.getFileLength(second.get().getName()));
+        assertTrue("Deleted files must not count toward eviction", first.get().isFile());
+        assertTrue(Files.exists(directory.resolve("small")));
+    }
+
+    public void testClosedCacheDoesNotAdmitDownloadsOrUploads() throws Exception {
+        Path directory = Path.of(cacheDirPath);
+        LocalCache cache = createPurgeCache();
+        cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+        cache.close();
+
+        try (InputStream stream = cache.store("download", new ByteArrayInputStream(new byte[40]))) {
+            assertEquals("A late download must still return its data", 40, stream.readAllBytes().length);
+        }
+        assertFalse(Files.exists(directory.resolve("download")));
+
+        File upload = Files.write(Path.of(tempDirPath).resolve("late-upload"), new byte[40]).toFile();
+        AsyncUploadCacheResult staged = cache.store("upload", upload, true);
+        assertFalse(staged.canAsyncUpload());
+        assertEquals(upload, staged.getFile());
+        assertTrue(upload.isFile());
+        assertFalse(Files.exists(directory.resolve("upload")));
     }
 
     public void testStartupRestoresFilesWhilePurgeIsScheduled() throws Exception {
