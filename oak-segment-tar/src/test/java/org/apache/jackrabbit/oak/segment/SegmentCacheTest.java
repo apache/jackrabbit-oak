@@ -460,11 +460,14 @@ public class SegmentCacheTest {
         SegmentCache emptyCache = newSegmentCache(0);
         int hitsPerWorker = 100_000;
         ExecutorService workers = Executors.newFixedThreadPool(4);
-        try {
+        try (AutoCloseable cleanup = () -> {
+            workers.shutdownNow();
+            assertTrue("Hit-count workers did not terminate", workers.awaitTermination(10, TimeUnit.SECONDS));
+        }) {
             List<Future<Void>> results = new ArrayList<>();
             for (int worker = 0; worker < 4; worker++) {
                 results.add(workers.submit(() -> {
-                    for (int hit = 0; hit < hitsPerWorker; hit++) {
+                    for (int hit = 0; hit < hitsPerWorker && !Thread.currentThread().isInterrupted(); hit++) {
                         id1.getSegment();
                         emptyCache.recordHit(id1);
                     }
@@ -484,9 +487,6 @@ public class SegmentCacheTest {
             emptyCache.recordHit(id1);
             assertEquals(1, cache.getCacheStats().getHitCount());
             assertEquals(1, emptyCache.getCacheStats().getHitCount());
-        } finally {
-            workers.shutdownNow();
-            assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));
         }
     }
 
