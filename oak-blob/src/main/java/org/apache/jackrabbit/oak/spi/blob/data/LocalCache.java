@@ -24,10 +24,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -35,6 +38,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
@@ -82,6 +86,8 @@ public class LocalCache {
      * no-op.
      */
     private volatile boolean purgeMode;
+
+    private volatile boolean closed;
     
     private AsyncUploadCache asyncUploadCache;
     
@@ -333,13 +339,15 @@ public class LocalCache {
     }
 
     /**
-     * Close the cache. Cache maintain set of files which it was not able to
-     * delete successfully. This method will an attempt to delete all
-     * unsuccessful delete files.
+     * Stop background cache changes and retry previously failed deletions.
      */
     public void close() {
         LOG.debug("close");
-        deleteOldFiles();
+        closed = true;
+        synchronized (cache) {
+            // Wait for any deletion already in progress before the directory can be reused.
+            deleteOldFiles();
+        }
     }
 
     /**
@@ -435,6 +443,9 @@ public class LocalCache {
      * seperate thread.
      */
     synchronized void tryPurge() {
+        if (closed) {
+            return;
+        }
         if (!isInPurgeMode()
             && cache.currentSizeInBytes > cache.cachePurgeTrigSize) {
             setPurgeMode(true);
@@ -538,14 +549,17 @@ public class LocalCache {
             }
         }
         
-        synchronized void restore(Map<String, File> files) {
+        synchronized void restore(List<CacheFile> files) {
             Map<String, Long> restored = new LinkedHashMap<>();
-            files.forEach((name, file) -> {
-                if (!containsKey(name) && file.isFile()) {
-                    restored.put(name, file.length());
+            for (CacheFile entry : files) {
+                if (closed) {
+                    return;
                 }
-            });
-            if (!restored.isEmpty()) {
+                if (!containsKey(entry.name()) && entry.file().isFile()) {
+                    restored.put(entry.name(), entry.file().length());
+                }
+            }
+            if (!closed && !restored.isEmpty()) {
                 // Restoring a file is not an access. Evict it before files used during startup.
                 Map<String, Long> foreground = new LinkedHashMap<>(this);
                 super.clear();
@@ -607,15 +621,21 @@ public class LocalCache {
         public void run() {
             synchronized (cache) {
                 try {
+                    if (closed) {
+                        return;
+                    }
                     // first try to delete toBeDeleted files
                     int initialSize = cache.size();
                     LOG.info(" cache purge job started. initial cache entries = [{}]", initialSize);
                     for (String fileName : new ArrayList<String>(toBeDeleted)) {
+                        if (closed) {
+                            return;
+                        }
                         cache.remove(fileName);
                     }
                     int skipCount = 0;
                     Iterator<Map.Entry<String, Long>> itr = cache.entrySet().iterator();
-                    while (itr.hasNext()) {
+                    while (!closed && itr.hasNext()) {
                         Map.Entry<String, Long> entry = itr.next();
                         if (entry.getKey() != null) {
                             if (cache.currentSizeInBytes > cache.cachePurgeResize) {
@@ -645,6 +665,8 @@ public class LocalCache {
         }
     }
     
+    private record CacheFile(String name, File file, long lastModified) {}
+
     /**
      * This class implements {@link Runnable} interface to build LRU cache
      * asynchronously.
@@ -653,12 +675,18 @@ public class LocalCache {
 
         
         public void run() {
+            if (closed) {
+                return;
+            }
             long startTime = System.currentTimeMillis();
-            ArrayList<File> allFiles = new ArrayList<File>();
-            Iterator<File> it = FileUtils.iterateFiles(directory, null, true);
-            while (it.hasNext()) {
-                File f = it.next();
-                allFiles.add(f);
+            List<File> allFiles;
+            try (Stream<File> files = FileUtils.streamFiles(directory, true, (String[]) null)) {
+                allFiles = files.takeWhile(file -> !closed).toList();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            if (closed) {
+                return;
             }
             long t1 = System.currentTimeMillis();
             LOG.debug("Time taken to recursive [{}] took [{}] sec",
@@ -673,9 +701,12 @@ public class LocalCache {
             tmpPath = tmpPath.replace("\\", "/");
             LOG.debug("tmp path [{}]", tmpPath); 
             long time = System.currentTimeMillis();
-            Map<String, File> files = new LinkedHashMap<>();
+            List<CacheFile> files = new ArrayList<>();
             int count = 0;
             for (File f : allFiles) {
+                if (closed) {
+                    return;
+                }
                 if (f.exists()) {
                     count++;
                     String name = f.getPath();
@@ -694,7 +725,7 @@ public class LocalCache {
                     if (name.startsWith("/") || name.startsWith("\\")) {
                         name = name.substring(1);
                     }
-                    files.put(name, f);
+                    files.add(new CacheFile(name, f, f.lastModified()));
                     long now = System.currentTimeMillis();
                     if (now > time + 10000) {
                         LOG.info("Processed {" + (count) + "}/{" + allFiles.size() + "}");
@@ -702,6 +733,7 @@ public class LocalCache {
                     }
                 }
             }
+            files.sort(Comparator.comparingLong(CacheFile::lastModified));
             cache.restore(files);
             tryPurge();
             LOG.debug(
