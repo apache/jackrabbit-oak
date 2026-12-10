@@ -274,6 +274,22 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         }
 
         /**
+         * A pending record is reused only while its buffer is this thread's idle writer. Later
+         * records reference it from the same segment, or from a successor after this buffer
+         * filled up or was taken by a pool flush, as for records the thread has just written.
+         */
+        @Override
+        public boolean canReferenceInFlightSegment(@NotNull SegmentId id, @NotNull GCGeneration generation) {
+            lock.lock();
+            try {
+                SegmentBufferWriter writer = writers.get(new SimpleImmutableEntry<>(currentThread(), generation));
+                return writer != null && writer.canReferenceInFlightSegment(id, generation);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        /**
          * Return a writer from the pool by its {@code key}. This method may return
          * a fresh writer at any time. Callers need to return a writer before
          * borrowing it again. Failing to do so leads to undefined behaviour.

@@ -91,6 +91,7 @@ final class PendingSegmentTracker {
     private final Set<Staging> live = new HashSet<>();
     private final ReferenceQueue<SegmentWrites> abandoned = new ReferenceQueue<>();
     // Buffers staging each key, so that the first accepted write wins and later ones stay isolated.
+    // Lists are immutable, so they can be iterated while entries are unstaged.
     private final Map<Key, List<Staging>> stagers = new HashMap<>();
     private final int[] stagedCount = new int[Kind.values().length];
     private final long[] stagedWeight = new long[Kind.values().length];
@@ -121,12 +122,14 @@ final class PendingSegmentTracker {
         Staging staging = writes.staging;
         try {
             for (Map.Entry<Key, Entry<?>> staged : staging.entries.entrySet()) {
+                Key key = staged.getKey();
                 Entry<?> entry = staged.getValue();
+                unstage(staging, key);
                 if (isCurrent(entry.generation(), entry.token())) {
                     entry.publish();
-                    for (Staging other : List.copyOf(stagers.get(staged.getKey()))) {
-                        if (other != staging && other.generation == staging.generation) {
-                            unstage(other, staged.getKey());
+                    for (Staging other : stagers.getOrDefault(key, List.of())) {
+                        if (other.generation == staging.generation) {
+                            unstage(other, key);
                         }
                     }
                 }
@@ -159,7 +162,7 @@ final class PendingSegmentTracker {
             stagers.merge(key, List.of(staging), (a, b) -> {
                 List<Staging> both = new ArrayList<>(a);
                 both.addAll(b);
-                return both;
+                return List.copyOf(both);
             });
         }
     }
@@ -171,9 +174,12 @@ final class PendingSegmentTracker {
             stagedCount[kind]--;
             stagedWeight[kind] -= old.weight();
             stagers.computeIfPresent(key, (k, list) -> {
+                if (list.size() == 1) {
+                    return list.get(0) == staging ? null : list;
+                }
                 List<Staging> rest = new ArrayList<>(list);
                 rest.remove(staging);
-                return rest.isEmpty() ? null : rest;
+                return List.copyOf(rest);
             });
         }
     }

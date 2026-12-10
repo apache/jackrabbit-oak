@@ -337,13 +337,21 @@ public class DefaultSegmentWriterTest {
     }
 
     @Test
-    public void globalPoolRequiresACompletedWrite() throws IOException {
+    public void globalPoolLimitsPendingHitsToTheThreadsBuffer() throws Exception {
         DefaultSegmentWriter pooled = defaultSegmentWriterBuilder("test").withWriterPool().build(store.fileStore());
-        RecordId pending = pooled.writeString(HELLO_WORLD);
-        RecordId copy = pooled.writeString(HELLO_WORLD);
-        assertNotEquals(pending, copy);
-        pooled.flush();
-        assertEquals(copy, pooled.writeString(HELLO_WORLD));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            RecordId original = pooled.writeString(HELLO_WORLD);
+            assertEquals(original, pooled.writeString(HELLO_WORLD));
+            RecordId copy = executor.submit(() -> pooled.writeString(HELLO_WORLD)).get(10, TimeUnit.SECONDS);
+            assertNotEquals(original.getSegmentId(), copy.getSegmentId());
+
+            pooled.flush();
+            RecordId shared = pooled.writeString(HELLO_WORLD);
+            assertTrue(original.equals(shared) || copy.equals(shared));
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test
