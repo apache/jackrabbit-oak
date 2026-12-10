@@ -44,4 +44,12 @@ public final class LuceneFeatureToggles {
      */
     public static final String FT_OAK_12469 = "FT_OAK-12469";
     public static final AtomicBoolean FT_OAK_12469_ENABLE = new AtomicBoolean(true);
+
+    /**
+     * Feature toggle for OAK-12574: keep switched out buckets of synchronous property indexes
+     * until the async indexer covered them and index trackers had time to pick that up.
+     * Enabled by default (bug fix). When set to {@code false}, buckets are purged on the next switch.
+     */
+    public static final String FT_OAK_12574 = "FT_OAK-12574";
+    public static final AtomicBoolean FT_OAK_12574_ENABLE = new AtomicBoolean(true);
 }

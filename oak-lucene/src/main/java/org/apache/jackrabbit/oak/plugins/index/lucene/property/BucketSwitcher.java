@@ -20,28 +20,64 @@
 package org.apache.jackrabbit.oak.plugins.index.lucene.property;
 
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.jackrabbit.oak.api.PropertyState;
 import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.commons.collections.IterableUtils;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
+import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_ASYNC_INDEXED_TO_TIME_AT_SWITCH;
+import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_COVERED_ASYNC_INDEXED_TO;
+import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_COVERED_AT;
 import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_HEAD_BUCKET;
 import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_PREVIOUS_BUCKET;
 
 /**
  * Takes care of switching the buckets used by non unique property indexes
- * based on the associated async indexer lastIndexedTo time.
+ * based on the associated async indexer state and tracker visibility.
  *
  * It also ensures that unnecessary changes are not done if the property index
- * does not get updated
+ * does not get updated.
  */
 class BucketSwitcher {
+    private static final Logger log = LoggerFactory.getLogger(BucketSwitcher.class);
+    private static final int MAX_TRACKER_HOLD_MULTIPLIER = 10;
+    private static final long DEFAULT_MAX_TRACKER_HOLD_MILLIS = TimeUnit.MINUTES.toMillis(5);
+
     private final NodeBuilder builder;
+    private final long now;
+    private final long retentionMillis;
+    private final boolean checkpointCoversPrevious;
+    @Nullable
+    private final Long trackerIndexedTo;
+    private boolean metadataUpdated;
+    private boolean retentionPending;
 
     public BucketSwitcher(NodeBuilder builder) {
+        this(builder, 0, -1, true, null);
+    }
+
+    /**
+     * @param now                      current time in millis on the cleaner's clock
+     * @param retentionMillis          minimum time (cleaner clock) a previous bucket is kept after
+     *                                 async checkpoint coverage is verified so cluster write propagation
+     *                                 and remote index trackers catch up; negative disables retention
+     * @param checkpointCoversPrevious true if the lane's completed async checkpoint was created at or
+     *                                 after the switch commit (shows head moved past previous)
+     * @param trackerIndexedTo         lastIndexedTo seen by the local IndexTracker (or -1 if not yet
+     *                                 opened / failing persisted reopen), or null when no tracker is attached
+     */
+    public BucketSwitcher(NodeBuilder builder, long now, long retentionMillis,
+                          boolean checkpointCoversPrevious, @Nullable Long trackerIndexedTo) {
         this.builder = builder;
+        this.now = now;
+        this.retentionMillis = retentionMillis;
+        this.checkpointCoversPrevious = checkpointCoversPrevious;
+        this.trackerIndexedTo = trackerIndexedTo;
     }
 
     public boolean switchBucket(long lastIndexedTo) {
@@ -62,12 +98,27 @@ class BucketSwitcher {
             return false;
         }
 
+        String previous = builder.getString(PROP_PREVIOUS_BUCKET);
+        if (previous != null) {
+            if (!canReleasePrevious(previous, lastIndexedTo)) {
+                //Queries may still depend on the previous bucket, keep collecting in head
+                return metadataUpdated;
+            }
+            if (retentionMillis >= 0 && (headLastIndexedTo == lastIndexedTo
+                    || asyncIndexedToTimeSameAsPrevious(previous, lastIndexedTo))) {
+                //Previous bucket is now covered and past retention even though async indexer
+                //has not moved again (e.g. repository went idle); release previous for cleanup
+                builder.removeProperty(PROP_PREVIOUS_BUCKET);
+                return true;
+            }
+        }
+
         if (headLastIndexedTo == lastIndexedTo) {
             //Async indexer has yet not moved so keep current state
             return false;
         }
 
-        if (asyncIndexedToTimeSameAsPrevious(lastIndexedTo)) {
+        if (previous != null && asyncIndexedToTimeSameAsPrevious(previous, lastIndexedTo)) {
             //Async indexer has yet not moved so keep current state
             return false;
         }
@@ -91,7 +142,11 @@ class BucketSwitcher {
             builder.removeProperty(PROP_PREVIOUS_BUCKET);
         }
 
-        return builder.isModified();
+        return builder.isModified() || metadataUpdated;
+    }
+
+    public boolean isRetentionPending() {
+        return retentionPending;
     }
 
     public Iterable<String> getOldBuckets() {
@@ -102,17 +157,82 @@ class BucketSwitcher {
         );
     }
 
-    private boolean asyncIndexedToTimeSameAsPrevious(long lastIndexedTo) {
-        String previous = builder.getString(PROP_PREVIOUS_BUCKET);
-        if (previous != null) {
-            long previousAsyncIndexedTo = getOptionalValue(builder.getChildNode(previous),
-                    PROP_ASYNC_INDEXED_TO_TIME_AT_SWITCH, 0);
-            return previousAsyncIndexedTo == lastIndexedTo;
+    private boolean canReleasePrevious(String previous, long lastIndexedTo) {
+        if (retentionMillis < 0) {
+            return true;
         }
-        return false;
+
+        NodeBuilder previousb = builder.getChildNode(previous);
+        long coveredAt = getOptionalValue(previousb, PROP_COVERED_AT, -1L);
+        long coveredAsyncIndexedTo = getOptionalValue(previousb, PROP_COVERED_ASYNC_INDEXED_TO, -1L);
+
+        if (coveredAsyncIndexedTo > lastIndexedTo) {
+            coveredAt = -1L;
+            coveredAsyncIndexedTo = -1L;
+            previousb.removeProperty(PROP_COVERED_AT);
+            previousb.removeProperty(PROP_COVERED_ASYNC_INDEXED_TO);
+            metadataUpdated = true;
+        }
+
+        if (coveredAt < 0) {
+            if (asyncIndexedToTimeSameAsPrevious(previous, lastIndexedTo) || !checkpointCoversPrevious) {
+                return false;
+            }
+            if (retentionMillis == 0 && (trackerIndexedTo == null || trackerIndexedTo >= lastIndexedTo)) {
+                return true;
+            }
+            coveredAt = now;
+            coveredAsyncIndexedTo = lastIndexedTo;
+            previousb.setProperty(PROP_COVERED_AT, coveredAt);
+            previousb.setProperty(PROP_COVERED_ASYNC_INDEXED_TO, coveredAsyncIndexedTo);
+            metadataUpdated = true;
+        }
+
+        if (now < coveredAt) {
+            log.warn("Cleaner clock moved backward while retaining previous bucket [{}]; "
+                    + "resetting coveredAt from {} to {}", previous, coveredAt, now);
+            coveredAt = now;
+            previousb.setProperty(PROP_COVERED_AT, coveredAt);
+            metadataUpdated = true;
+        }
+
+        long elapsed = now - coveredAt;
+        if (elapsed < retentionMillis) {
+            retentionPending = true;
+            return false;
+        }
+
+        if (trackerIndexedTo != null && trackerIndexedTo < coveredAsyncIndexedTo) {
+            long maxTrackerHoldMillis = maxTrackerHoldMillis(retentionMillis);
+            if (elapsed < maxTrackerHoldMillis) {
+                retentionPending = true;
+                return false;
+            }
+            log.warn("Releasing previous bucket [{}] after {} ms despite local IndexTracker at {} (< {}); "
+                    + "persisted index reopen may be failing",
+                    previous, elapsed, trackerIndexedTo, coveredAsyncIndexedTo);
+        }
+
+        return true;
     }
 
-    private static long getOptionalValue(NodeBuilder nb, String propName, int defaultVal){
+    private static long maxTrackerHoldMillis(long retentionMillis) {
+        if (retentionMillis <= 0) {
+            return DEFAULT_MAX_TRACKER_HOLD_MILLIS;
+        }
+        if (retentionMillis > Long.MAX_VALUE / MAX_TRACKER_HOLD_MULTIPLIER) {
+            return Long.MAX_VALUE;
+        }
+        return Math.max(DEFAULT_MAX_TRACKER_HOLD_MILLIS, retentionMillis * MAX_TRACKER_HOLD_MULTIPLIER);
+    }
+
+    private boolean asyncIndexedToTimeSameAsPrevious(String previous, long lastIndexedTo) {
+        long previousAsyncIndexedTo = getOptionalValue(builder.getChildNode(previous),
+                PROP_ASYNC_INDEXED_TO_TIME_AT_SWITCH, 0L);
+        return previousAsyncIndexedTo == lastIndexedTo;
+    }
+
+    private static long getOptionalValue(NodeBuilder nb, String propName, long defaultVal) {
         PropertyState ps = nb.getProperty(propName);
         return ps == null ? defaultVal : ps.getValue(Type.LONG);
     }

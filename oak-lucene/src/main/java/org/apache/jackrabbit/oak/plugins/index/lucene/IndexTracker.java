@@ -80,7 +80,7 @@ public class IndexTracker {
     private final NRTIndexFactory nrtFactory;
     private final BadIndexTracker badIndexTracker = new BadIndexTracker();
 
-    private NodeState root = EMPTY_NODE;
+    private volatile NodeState root = EMPTY_NODE;
 
     private AsyncIndexInfoService asyncIndexInfoService;
 
@@ -125,8 +125,8 @@ public class IndexTracker {
 
     public synchronized void update(final NodeState root) {
         if (refresh) {
-            this.root = root;
             close();
+            this.root = root;
             refresh = false;
             log.info("Refreshed the opened indexes");
         } else {
@@ -181,7 +181,6 @@ public class IndexTracker {
         }
 
         EditorDiff.process(CompositeEditor.compose(editors), this.root, root);
-        this.root = root;
 
         if (!updates.isEmpty()) {
             Map<String, LuceneIndexNodeManager> builder = new HashMap<>();
@@ -190,6 +189,7 @@ public class IndexTracker {
             indices = Collections.unmodifiableMap(builder);
 
             badIndexTracker.markGoodIndexes(updates.keySet());
+            this.root = root;
 
             //This might take some time as close need to acquire the
             //write lock which might be held by current running searches
@@ -205,6 +205,8 @@ public class IndexTracker {
                     log.error("Failed to close Lucene index at {}", path, e);
                 }
             }
+        } else {
+            this.root = root;
         }
     }
 

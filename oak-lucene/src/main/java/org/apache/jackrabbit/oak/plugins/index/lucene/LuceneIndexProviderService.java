@@ -129,6 +129,7 @@ public class LuceneIndexProviderService {
     private static final boolean PROP_DELETED_BLOBS_COLLECTION_ENABLED_DEFAULT = true;
     private static final int PROP_LUCENE_INDEX_STATS_UPDATE_INTERVAL_DEFAULT = 300;
     private static final int PROP_INDEX_CLEANER_INTERVAL_IN_SECS_DEFAULT = 10*60;
+    private static final long MIN_PROP_INDEX_BUCKET_RETENTION_MILLIS = TimeUnit.SECONDS.toMillis(60);
     private static final boolean PROP_ENABLE_SINGLE_BLOB_INDEX_FILES_DEFAULT = true;
     private static final long PROP_INDEX_FS_STATS_INTERVAL_IN_SECS_DEFAULT = 300;
 
@@ -414,6 +415,9 @@ public class LuceneIndexProviderService {
                 emptyMap()));
         oakRegs.add(whiteboard.register(FeatureToggle.class,
                 new FeatureToggle(LuceneFeatureToggles.FT_OAK_12469, LuceneFeatureToggles.FT_OAK_12469_ENABLE),
+                emptyMap()));
+        oakRegs.add(whiteboard.register(FeatureToggle.class,
+                new FeatureToggle(LuceneFeatureToggles.FT_OAK_12574, LuceneFeatureToggles.FT_OAK_12574_ENABLE),
                 emptyMap()));
         if (LuceneFeatureToggles.FT_OAK_12173_ENABLE.get()) {
             // OAK-12173: update the tracker now, so indexes built before this
@@ -826,6 +830,9 @@ public class LuceneIndexProviderService {
         }
 
         cleaner = new PropertyIndexCleaner(nodeStore, indexPathService, asyncIndexInfoService, statisticsProvider);
+        cleaner.setIndexTracker(tracker);
+        cleaner.setBucketRetentionTime(TimeUnit.MILLISECONDS,
+                Math.max(MIN_PROP_INDEX_BUCKET_RETENTION_MILLIS, TimeUnit.SECONDS.toMillis(cleanerInterval) / 2));
 
         //Proxy check for DocumentNodeStore
         if (nodeStore instanceof Clusterable) {
@@ -835,7 +842,8 @@ public class LuceneIndexProviderService {
         oakRegs.add(scheduleWithFixedDelay(whiteboard, cleaner,
                 Map.of("scheduler.name", PropertyIndexCleaner.class.getName()),
                 cleanerInterval, true, true));
-        log.info("Property index cleaner configured to run every [{}] seconds", cleanerInterval);
+        log.info("Property index cleaner configured to run every [{}] seconds with bucket retention [{}] ms",
+                cleanerInterval, cleaner.getBucketRetentionMillis());
     }
 
     private void registerLuceneFileSystemStats(LuceneIndexFileSystemStatistics luceneIndexFSStats, long delayInSeconds) {

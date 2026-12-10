@@ -23,6 +23,10 @@ import static java.util.Objects.requireNonNull;
 import static org.apache.jackrabbit.oak.plugins.index.IndexConstants.TYPE_PROPERTY_NAME;
 import static org.apache.jackrabbit.oak.plugins.index.lucene.LuceneIndexConstants.TYPE_LUCENE;
 import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROPERTY_INDEX;
+import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_COVERED_ASYNC_INDEXED_TO;
+import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_COVERED_AT;
+import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_HEAD_BUCKET;
+import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.PROP_PREVIOUS_BUCKET;
 import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.simplePropertyIndex;
 import static org.apache.jackrabbit.oak.plugins.index.lucene.property.HybridPropertyIndexUtil.uniquePropertyIndex;
 import static org.apache.jackrabbit.oak.spi.state.NodeStateUtils.getNode;
@@ -37,6 +41,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.jackrabbit.oak.api.CommitFailedException;
+import org.apache.jackrabbit.oak.api.PropertyState;
+import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.commons.time.Stopwatch;
 import org.apache.jackrabbit.oak.plugins.commit.AnnotatingConflictHandler;
@@ -45,7 +51,10 @@ import org.apache.jackrabbit.oak.plugins.commit.ConflictValidatorProvider;
 import org.apache.jackrabbit.oak.plugins.index.AsyncIndexInfoService;
 import org.apache.jackrabbit.oak.plugins.index.IndexPathService;
 import org.apache.jackrabbit.oak.plugins.index.IndexUtils;
+import org.apache.jackrabbit.oak.plugins.index.lucene.IndexTracker;
+import org.apache.jackrabbit.oak.plugins.index.lucene.internal.LuceneFeatureToggles;
 import org.apache.jackrabbit.oak.plugins.index.property.RecursiveDelete;
+import org.apache.jackrabbit.oak.plugins.index.search.BadIndexTracker;
 import org.apache.jackrabbit.oak.spi.commit.CommitContext;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.CompositeEditorProvider;
@@ -58,25 +67,39 @@ import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
 import org.apache.jackrabbit.oak.spi.state.NodeStateUtils;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import org.apache.jackrabbit.oak.stats.Clock;
 import org.apache.jackrabbit.oak.stats.MeterStats;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.apache.jackrabbit.oak.stats.StatsOptions;
 import org.apache.jackrabbit.oak.stats.TimerStats;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 
 public class PropertyIndexCleaner implements Runnable{
+    private static final String ASYNC_NODE_NAME = ":async";
+
     private final Logger log = LoggerFactory.getLogger(getClass());
     private final NodeStore nodeStore;
     private final IndexPathService indexPathService;
     private final AsyncIndexInfoService asyncIndexInfoService;
     private UniqueIndexCleaner uniqueIndexCleaner = new UniqueIndexCleaner(TimeUnit.HOURS, 1);
-    private Map<String, Long> lastAsyncInfo = Collections.emptyMap();
+    private volatile Map<String, Long> lastAsyncInfo = Collections.emptyMap();
+    private volatile boolean hasRetentionPendingBuckets;
 
     private final TimerStats cleanupTime;
     private final MeterStats noopMeter;
     private boolean recursiveDelete;
+    private Clock clock = Clock.SIMPLE;
+    private long bucketRetentionMillis = DEFAULT_BUCKET_RETENTION_MILLIS;
+    @Nullable
+    private IndexTracker indexTracker;
+
+    /**
+     * Default minimum time a switched out bucket is kept, see {@link #setBucketRetentionTime(TimeUnit, long)}
+     */
+    public static final long DEFAULT_BUCKET_RETENTION_MILLIS = TimeUnit.MINUTES.toMillis(5);
 
     public PropertyIndexCleaner(NodeStore nodeStore, IndexPathService indexPathService,
                                 AsyncIndexInfoService asyncIndexInfoService,
@@ -136,16 +159,17 @@ public class PropertyIndexCleaner implements Runnable{
     public CleanupStats performCleanup(boolean forceCleanup) throws CommitFailedException {
         CleanupStats stats = new CleanupStats();
         Stopwatch w = Stopwatch.createStarted();
-        Map<String, Long> asyncInfo = asyncIndexInfoService.getIndexedUptoPerLane();
-        if (lastAsyncInfo.equals(asyncInfo) && !forceCleanup) {
+        NodeState root = nodeStore.getRoot();
+        Map<String, Long> asyncInfo = asyncIndexInfoService.getIndexedUptoPerLane(root);
+        if (lastAsyncInfo.equals(asyncInfo) && !forceCleanup && !hasRetentionPendingBuckets) {
             log.debug("No change found in async state from last run {}. Skipping the run", asyncInfo);
             noopMeter.mark();
             return stats;
         }
 
         stats.cleanupPerformed = true;
-        List<String> syncIndexes = getSyncIndexPaths();
-        IndexInfo indexInfo = switchBucketsAndCollectIndexData(syncIndexes, asyncInfo, stats);
+        List<String> syncIndexes = getSyncIndexPaths(root);
+        IndexInfo indexInfo = switchBucketsAndCollectIndexData(root, syncIndexes, asyncInfo, stats);
 
         purgeOldBuckets(indexInfo.oldBucketPaths, stats);
         purgeOldUniqueIndexEntries(indexInfo.uniqueIndexPaths, stats);
@@ -176,6 +200,40 @@ public class PropertyIndexCleaner implements Runnable{
     }
 
 
+    /**
+     * Sets the minimum time (on the cleaner's clock) a switched out bucket of a synchronous
+     * property index is kept after async checkpoint coverage is verified, so that index trackers
+     * across cluster nodes can pick up the async index update before the bucket is removed.
+     *
+     * @param unit time unit
+     * @param time time value in given unit
+     */
+    public void setBucketRetentionTime(TimeUnit unit, long time) {
+        requireNonNull(unit, "TimeUnit must not be null");
+        if (time < 0) {
+            log.warn("Invalid bucket retention time [{} {}], using default [{}] ms",
+                    time, unit, DEFAULT_BUCKET_RETENTION_MILLIS);
+            this.bucketRetentionMillis = DEFAULT_BUCKET_RETENTION_MILLIS;
+        } else if (time == 0) {
+            log.warn("Bucket retention time set to 0; switched out buckets will not be retained for remote index tracker refresh after async coverage");
+            this.bucketRetentionMillis = 0;
+        } else {
+            this.bucketRetentionMillis = unit.toMillis(time);
+        }
+    }
+
+    public long getBucketRetentionMillis() {
+        return bucketRetentionMillis;
+    }
+
+    public void setIndexTracker(@Nullable IndexTracker indexTracker) {
+        this.indexTracker = indexTracker;
+    }
+
+    void setClock(Clock clock) {
+        this.clock = requireNonNull(clock);
+    }
+
     public boolean isRecursiveDelete() {
         return recursiveDelete;
     }
@@ -185,8 +243,11 @@ public class PropertyIndexCleaner implements Runnable{
     }
 
     List<String> getSyncIndexPaths() {
+        return getSyncIndexPaths(nodeStore.getRoot());
+    }
+
+    private List<String> getSyncIndexPaths(NodeState root) {
         List<String> indexPaths = new ArrayList<>();
-        NodeState root = nodeStore.getRoot();
         for (String indexPath : indexPathService.getIndexPaths()) {
             NodeState idx = getNode(root, indexPath);
             if (TYPE_LUCENE.equals(idx.getString(TYPE_PROPERTY_NAME))
@@ -197,14 +258,17 @@ public class PropertyIndexCleaner implements Runnable{
         return indexPaths;
     }
 
-    private IndexInfo switchBucketsAndCollectIndexData(List<String> indexPaths,
+    private IndexInfo switchBucketsAndCollectIndexData(NodeState root, List<String> indexPaths,
                                                        Map<String, Long> asyncInfo, CleanupStats stats)
             throws CommitFailedException {
         IndexInfo indexInfo = new IndexInfo();
-        NodeState root = nodeStore.getRoot();
         NodeBuilder builder = root.builder();
+        Map<String, NodeState> checkpointRoots = new HashMap<>();
+        Map<String, Long> trackerAsyncInfo = null;
 
         boolean modified = false;
+        boolean retentionPending = false;
+        boolean retainBuckets = LuceneFeatureToggles.FT_OAK_12574_ENABLE.get();
         for (String indexPath : indexPaths) {
             NodeState idx = getNode(root, indexPath);
             NodeBuilder idxb = child(builder, indexPath);
@@ -224,11 +288,23 @@ public class PropertyIndexCleaner implements Runnable{
                 NodeState propIdxState = cne.getNodeState();
                 String propName = cne.getName();
                 if (simplePropertyIndex(propIdxState)) {
-
                     NodeBuilder propIdx = propIndexNodeBuilder.getChildNode(propName);
-                    BucketSwitcher bs = new BucketSwitcher(propIdx);
+                    BucketSwitcher bs;
+                    if (retainBuckets) {
+                        if (trackerAsyncInfo == null && indexTracker != null) {
+                            trackerAsyncInfo = asyncIndexInfoService.getIndexedUptoPerLane(indexTracker.getRoot());
+                        }
+                        boolean checkpointCoversPrevious = isPreviousCoveredByCheckpoint(
+                                root, checkpointRoots, laneName, lastIndexedTo, indexPath, propName, propIdxState);
+                        Long trackerIndexedTo = getTrackerIndexedTo(trackerAsyncInfo, indexPath, laneName);
+                        bs = new BucketSwitcher(propIdx, clock.getTime(), bucketRetentionMillis,
+                                checkpointCoversPrevious, trackerIndexedTo);
+                    } else {
+                        bs = new BucketSwitcher(propIdx);
+                    }
 
                     modified |= bs.switchBucket(lastIndexedTo);
+                    retentionPending |= bs.isRetentionPending();
 
                     for (String bucketName : bs.getOldBuckets()) {
                         String bucketPath = PathUtils.concat(indexPath, PROPERTY_INDEX, propName, bucketName);
@@ -244,9 +320,72 @@ public class PropertyIndexCleaner implements Runnable{
 
         if (modified) {
             merge(builder);
-
         }
+        this.hasRetentionPendingBuckets = retentionPending;
         return indexInfo;
+    }
+
+    private boolean isPreviousCoveredByCheckpoint(NodeState root, Map<String, NodeState> checkpointRoots,
+                                                  String laneName, long lastIndexedTo, String indexPath,
+                                                  String propName, NodeState propIdxState) {
+        String previous = propIdxState.getString(PROP_PREVIOUS_BUCKET);
+        if (previous == null) {
+            return true;
+        }
+        NodeState previousState = propIdxState.getChildNode(previous);
+        PropertyState coveredAt = previousState.getProperty(PROP_COVERED_AT);
+        PropertyState coveredIndexedTo = previousState.getProperty(PROP_COVERED_ASYNC_INDEXED_TO);
+        if (coveredAt != null && (coveredIndexedTo == null || coveredIndexedTo.getValue(Type.LONG) <= lastIndexedTo)) {
+            return true;
+        }
+
+        NodeState async = root.getChildNode(ASYNC_NODE_NAME);
+        String checkpoint = async.getString(laneName);
+        if (checkpoint == null) {
+            log.debug("Async checkpoint property missing for lane [{}]; retaining previous bucket [{}] of [{}]",
+                    laneName, previous, indexPath);
+            return false;
+        }
+
+        NodeState cpRoot;
+        if (checkpointRoots.containsKey(laneName)) {
+            cpRoot = checkpointRoots.get(laneName);
+        } else {
+            cpRoot = nodeStore.retrieve(checkpoint);
+            checkpointRoots.put(laneName, cpRoot);
+        }
+        if (cpRoot == null) {
+            return false;
+        }
+
+        NodeState cpPropIdx = getNode(cpRoot, PathUtils.concat(indexPath, PROPERTY_INDEX, propName));
+        long cpHeadBucket = parseBucketNumber(cpPropIdx.getString(PROP_HEAD_BUCKET));
+        long previousBucket = parseBucketNumber(previous);
+        return cpHeadBucket >= 0 && previousBucket >= 0 && cpHeadBucket > previousBucket;
+    }
+
+    @Nullable
+    private Long getTrackerIndexedTo(@Nullable Map<String, Long> trackerAsyncInfo, String indexPath, String laneName) {
+        if (indexTracker == null || trackerAsyncInfo == null) {
+            return null;
+        }
+        BadIndexTracker bad = indexTracker.getBadIndexTracker();
+        if (bad.getBadPersistedIndexPaths().contains(indexPath)) {
+            return -1L;
+        }
+        Long indexedTo = trackerAsyncInfo.get(laneName);
+        return indexedTo != null ? indexedTo : -1L;
+    }
+
+    private static long parseBucketNumber(@Nullable String bucketName) {
+        if (bucketName == null) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(bucketName);
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
     }
 
     private void purgeOldBuckets(List<String> bucketPaths, CleanupStats stats) throws CommitFailedException {
