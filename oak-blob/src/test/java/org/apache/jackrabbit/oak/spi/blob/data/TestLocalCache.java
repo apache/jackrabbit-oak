@@ -25,10 +25,10 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
-import java.util.concurrent.CountDownLatch;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -155,14 +155,34 @@ public class TestLocalCache extends TestCase {
      * Test to verify cache's purging if cache current size exceeds
      * cachePurgeTrigFactor * size.
      */
-    public void testAutoPurge() {
+    public void testAutoPurge() throws Exception {
+        Path directory = Path.of(cacheDirPath).toAbsolutePath();
+        CountDownLatch scanned = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        String snapshotMessage = "directoryPath = " + directory.toString().replace('\\', '/');
+        var logger = (ch.qos.logback.classic.Logger) LocalCache.LOG;
+        var pause = new UnsynchronizedAppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (snapshotMessage.equals(event.getFormattedMessage())) {
+                    scanned.countDown();
+                    try {
+                        assertTrue("Startup scan was not released", resume.await(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+            }
+        };
+        pause.start();
+        logger.addAppender(pause);
+        LocalCache cache = null;
+        InputStream cachedBeforePurge = null;
         try {
             AsyncUploadCache pendingFiles = new AsyncUploadCache();
             pendingFiles.init(tempDirPath, cacheDirPath, 100);
             pendingFiles.reset();
-            LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400,
-                0.95, 0.70, pendingFiles);
-            cache.awaitInitialization(10, TimeUnit.SECONDS);
             Random random = new Random(12345);
             byte[] data = new byte[100];
             Map<String, byte[]> byteMap = new HashMap<String, byte[]>();
@@ -177,9 +197,10 @@ public class TestLocalCache extends TestCase {
             random.nextBytes(data);
             byteMap.put("a3", data);
 
-            data = new byte[100];
-            random.nextBytes(data);
-            byteMap.put("a4", data);
+            Path first = Files.write(directory.resolve("a1"), byteMap.get("a1"));
+            cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, pendingFiles);
+            // The startup snapshot includes a1, and the foreground now establishes the eviction order.
+            assertTrue("Startup did not take its directory snapshot", scanned.await(10, TimeUnit.SECONDS));
 
             cache.store("a1", new ByteArrayInputStream(byteMap.get("a1")));
             cache.store("a2", new ByteArrayInputStream(byteMap.get("a2")));
@@ -195,6 +216,14 @@ public class TestLocalCache extends TestCase {
             assertEquals(new ByteArrayInputStream(byteMap.get("a3")), result);
             IOUtils.closeQuietly(result);
 
+            FileTime original = FileTime.fromMillis(1577836800000L);
+            Files.setLastModifiedTime(first, original);
+            cachedBeforePurge = cache.getIfStored("a3");
+            assertNotNull(cachedBeforePurge);
+            resume.countDown();
+            cache.awaitInitialization(10, TimeUnit.SECONDS);
+            FileTime afterStartup = Files.getLastModifiedTime(first);
+
             data = new byte[90];
             random.nextBytes(data);
             byteMap.put("a4", data);
@@ -203,7 +232,7 @@ public class TestLocalCache extends TestCase {
             awaitPurge(cache);
 
             result = cache.getIfStored("a1");
-            assertNull("a1 should be null", result);
+            assertNull("a1 was least recently used", result);
             IOUtils.closeQuietly(result);
 
             result = cache.getIfStored("a2");
@@ -218,6 +247,9 @@ public class TestLocalCache extends TestCase {
             assertEquals(new ByteArrayInputStream(byteMap.get("a4")), result);
             IOUtils.closeQuietly(result);
 
+            assertEquals(new ByteArrayInputStream(byteMap.get("a3")), cachedBeforePurge);
+            assertEquals(original, afterStartup);
+
             data = new byte[100];
             random.nextBytes(data);
             byteMap.put("a5", data);
@@ -225,9 +257,14 @@ public class TestLocalCache extends TestCase {
             result = cache.getIfStored("a3");
             assertEquals(new ByteArrayInputStream(byteMap.get("a3")), result);
             IOUtils.closeQuietly(result);
-        } catch (Exception e) {
-            LOG.error("error:", e);
-            fail();
+        } finally {
+            resume.countDown();
+            logger.detachAppender(pause);
+            pause.stop();
+            IOUtils.closeQuietly(cachedBeforePurge);
+            if (cache != null) {
+                cache.awaitInitialization(10, TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -322,70 +359,6 @@ public class TestLocalCache extends TestCase {
         } catch (Exception e) {
             LOG.error("error:", e);
             fail();
-        }
-    }
-
-    public void testStartupDoesNotChangeForegroundEvictionOrder() throws Exception {
-        Path directory = Path.of(cacheDirPath).toAbsolutePath();
-        Path first = Files.write(directory.resolve("a1"), new byte[100]);
-        CountDownLatch scanned = new CountDownLatch(1);
-        CountDownLatch resume = new CountDownLatch(1);
-        String snapshotMessage = "directoryPath = " + directory.toString().replace('\\', '/');
-        var logger = (ch.qos.logback.classic.Logger) LocalCache.LOG;
-        var pause = new UnsynchronizedAppenderBase<ILoggingEvent>() {
-            @Override
-            protected void append(ILoggingEvent event) {
-                if (snapshotMessage.equals(event.getFormattedMessage())) {
-                    scanned.countDown();
-                    try {
-                        assertTrue("Startup scan was not released", resume.await(10, TimeUnit.SECONDS));
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new AssertionError(e);
-                    }
-                }
-            }
-        };
-        pause.start();
-        logger.addAppender(pause);
-        try {
-            AsyncUploadCache uploads = new AsyncUploadCache();
-            uploads.init(tempDirPath, cacheDirPath, 100);
-            uploads.reset();
-            LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, uploads);
-            try {
-                assertTrue("Startup did not take its directory snapshot", scanned.await(10, TimeUnit.SECONDS));
-                store(cache, "a1", 100);
-                store(cache, "a2", 100);
-                store(cache, "a3", 100);
-                FileTime original = FileTime.fromMillis(1577836800000L);
-                Files.setLastModifiedTime(first, original);
-                try (InputStream cached = cache.getIfStored("a3")) {
-                    assertNotNull(cached);
-                    resume.countDown();
-                    cache.awaitInitialization(10, TimeUnit.SECONDS);
-                    FileTime afterStartup = Files.getLastModifiedTime(first);
-                    store(cache, "a4", 90);
-                    awaitPurge(cache);
-                    assertFalse("a1 was least recently used", Files.exists(first));
-                    assertFalse("a2 was next least recently used", Files.exists(directory.resolve("a2")));
-                    assertEquals(100, cached.readAllBytes().length);
-                    assertTrue(Files.exists(directory.resolve("a4")));
-                    assertEquals(original, afterStartup);
-                }
-            } finally {
-                resume.countDown();
-                cache.awaitInitialization(10, TimeUnit.SECONDS);
-            }
-        } finally {
-            logger.detachAppender(pause);
-            pause.stop();
-        }
-    }
-
-    private static void store(LocalCache cache, String name, int size) throws IOException {
-        try (InputStream stream = cache.store(name, new ByteArrayInputStream(new byte[size]))) {
-            assertNotNull(stream);
         }
     }
 
