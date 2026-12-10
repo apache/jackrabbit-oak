@@ -30,6 +30,10 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.commons.io.FileUtils;
@@ -71,6 +75,8 @@ public class LocalCache {
      */
     private final File tmp;
 
+    private final CompletableFuture<Void> initialization;
+
     /**
      * If true cache is in purgeMode and not available. All operation would be
      * no-op.
@@ -85,9 +91,8 @@ public class LocalCache {
     
 
     /**
-     * Build LRU cache of files located at 'path'. It uses lastModified property
-     * of file to build LRU cache. If cache size exceeds limit size, this cache
-     * goes in purge mode. In purge mode any operation to cache is no-op.
+     * Build the LRU cache asynchronously from files located at 'path'.
+     * If the cache size exceeds its limit, it enters purge mode.
      * 
      * @param path file system path
      * @param tmpPath temporary directory used by cache.
@@ -111,7 +116,18 @@ public class LocalCache {
                 (cachePurgeResizeFactor * maxSizeInBytes) });
         cache = new LRUCache(maxSizeInBytes, cachePurgeTrigFactor, cachePurgeResizeFactor);
         this.asyncUploadCache = asyncUploadCache;
-        new Thread(new CacheBuildJob()).start();
+        initialization = CompletableFuture.runAsync(new CacheBuildJob(), task -> new Thread(task).start())
+                .whenComplete((ignored, failure) -> {
+                    if (failure != null) {
+                        LOG.error("Could not initialize local cache at [{}]. Check access to the cache directory.",
+                                directory, failure);
+                    }
+                });
+    }
+
+    void awaitInitialization(long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        initialization.get(timeout, unit);
     }
 
     /**
@@ -515,15 +531,25 @@ public class LocalCache {
             synchronized (this) {
                 Long oldValue = cache.get(fileName);
                 if (oldValue == null) {
-                    long flength = value.longValue();
-                    currentSizeInBytes += flength;
-                    return super.put(fileName.replace("\\", "/"), value);
+                    return insert(fileName.replace('\\', '/'), value);
                 }
                 toBeDeleted.remove(fileName);
                 return oldValue;
             }
         }
         
+        synchronized void restore(String fileName, File file) {
+            // containsKey does not move an entry in the access-ordered map.
+            if (!containsKey(fileName) && file.isFile()) {
+                insert(fileName, file.length());
+            }
+        }
+
+        private Long insert(String fileName, Long length) {
+            currentSizeInBytes += length;
+            return super.put(fileName, length);
+        }
+
         @Override
         public Long get(Object key) {
             if( isInPurgeMode()) {
@@ -560,8 +586,8 @@ public class LocalCache {
          */
         @Override
         public void run() {
-            try {
-                synchronized (cache) {
+            synchronized (cache) {
+                try {
                     // first try to delete toBeDeleted files
                     int initialSize = cache.size();
                     LOG.info(" cache purge job started. initial cache entries = [{}]", initialSize);
@@ -590,11 +616,12 @@ public class LocalCache {
                     LOG.info(
                         " cache purge job completed: cleaned [{}] files and currentSizeInBytes = [{}]",
                         (initialSize - cache.size()), cache.currentSizeInBytes);
+                } catch (Exception e) {
+                    LOG.error("error in purge jobs:", e);
+                } finally {
+                    // A startup registration waiting for this lock can trigger another purge.
+                    setPurgeMode(false);
                 }
-            } catch (Exception e) {
-                LOG.error("error in purge jobs:", e);
-            } finally {
-                setPurgeMode(false);
             }
         }
     }
@@ -647,7 +674,8 @@ public class LocalCache {
                     if (name.startsWith("/") || name.startsWith("\\")) {
                         name = name.substring(1);
                     }
-                    store(name, f);
+                    cache.restore(name, f);
+                    tryPurge();
                     long now = System.currentTimeMillis();
                     if (now > time + 10000) {
                         LOG.info("Processed {" + (count) + "}/{" + allFiles.size() + "}");

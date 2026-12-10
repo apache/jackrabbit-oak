@@ -22,18 +22,31 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.UnsynchronizedAppenderBase;
+import ch.qos.logback.core.read.ListAppender;
 
 import junit.framework.TestCase;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.concurrent.BasicThreadFactory;
+import org.junit.Assert;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,6 +60,8 @@ public class TestLocalCache extends TestCase {
     private static final String TEMP_DIR = "target/temp";
 
     private static final String TARGET_DIR = "target";
+
+    private static final int WAIT_SECONDS = 10;
 
     protected String cacheDirPath;
 
@@ -112,6 +127,7 @@ public class TestLocalCache extends TestCase {
             pendingFiles.reset();
             LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400,
                 0.95, 0.70, pendingFiles);
+            cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
             Random random = new Random(12345);
             byte[] data = new byte[100];
             Map<String, byte[]> byteMap = new HashMap<String, byte[]>();
@@ -155,6 +171,7 @@ public class TestLocalCache extends TestCase {
             pendingFiles.reset();
             LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400,
                 0.95, 0.70, pendingFiles);
+            cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
             Random random = new Random(12345);
             byte[] data = new byte[100];
             Map<String, byte[]> byteMap = new HashMap<String, byte[]>();
@@ -192,9 +209,7 @@ public class TestLocalCache extends TestCase {
             byteMap.put("a4", data);
             // storing a4 should purge cache
             cache.store("a4", new ByteArrayInputStream(byteMap.get("a4")));
-            do {
-                Thread.sleep(1000);
-            } while (cache.isInPurgeMode());
+            awaitPurge(cache);
 
             result = cache.getIfStored("a1");
             assertNull("a1 should be null", result);
@@ -236,6 +251,7 @@ public class TestLocalCache extends TestCase {
             pendingFiles.reset();
             LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400,
                 0.95, 0.70, pendingFiles);
+            cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
             Random random = new Random(12345);
             byte[] data = new byte[125];
             Map<String, byte[]> byteMap = new HashMap<String, byte[]>();
@@ -300,7 +316,7 @@ public class TestLocalCache extends TestCase {
             result = cache.store("a4", f, true);
             assertFalse("should not be able to add to pending upload",
                 result.canAsyncUpload());
-            Thread.sleep(1000);
+            awaitPurge(cache);
 
             inp = cache.getIfStored("a1");
             assertEquals(new ByteArrayInputStream(byteMap.get("a1")), inp);
@@ -317,6 +333,184 @@ public class TestLocalCache extends TestCase {
             LOG.error("error:", e);
             fail();
         }
+    }
+
+    public void testStartupPreservesForegroundRecency() throws Exception {
+        Path directory = Path.of(cacheDirPath).toAbsolutePath();
+        Path first = Files.write(directory.resolve("a1"), new byte[100]);
+        Path replaced = Files.write(directory.resolve("replaced"), new byte[100]);
+        try (StartupScanPause pause = new StartupScanPause(directory)) {
+            LocalCache cache = createPurgeCache();
+            try {
+                pause.awaitSnapshot();
+                Assert.assertThrows(TimeoutException.class, () -> cache.awaitInitialization(0, TimeUnit.SECONDS));
+                store(cache, "a1", 100);
+                store(cache, "a2", 100);
+                store(cache, "a3", 100);
+                Files.delete(replaced);
+                Files.createDirectory(replaced);
+                try (InputStream read = cache.getIfStored("a3")) {
+                    assertNotNull(read);
+                    FileTime original = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+                    Files.setLastModifiedTime(first, original);
+
+                    pause.release();
+                    cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+                    Files.delete(replaced);
+                    assertNull("A scanned path that became a directory must not be indexed",
+                            cache.getFileLength("replaced"));
+                    FileTime afterStartup = Files.getLastModifiedTime(first);
+                    store(cache, "a4", 90);
+                    awaitPurge(cache);
+
+                    assertFalse("a1 was least recently used", Files.exists(first));
+                    assertFalse("a2 was next least recently used", Files.exists(directory.resolve("a2")));
+                    assertTrue(Files.exists(directory.resolve("a4")));
+                    assertEquals("Previously opened cache stream", 100, read.readAllBytes().length);
+                    assertEquals("Startup must preserve the timestamp", original, afterStartup);
+                }
+            } finally {
+                pause.release();
+                cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    public void testStartupTriggersPurgeFromRestoredFiles() throws Exception {
+        Path directory = Path.of(cacheDirPath);
+        FileTime original = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+        for (int i = 1; i <= 4; i++) {
+            Path file = Files.write(directory.resolve("a" + i), new byte[100]);
+            Files.setLastModifiedTime(file, original);
+        }
+
+        LocalCache cache = createPurgeCache();
+        cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+        awaitPurge(cache);
+
+        try (var files = Files.list(directory)) {
+            var survivors = files.toList();
+            assertEquals("Startup alone must purge 400 bytes down to the 280-byte bound", 2, survivors.size());
+            for (Path file : survivors) {
+                assertEquals("Restoration must preserve the timestamp", original, Files.getLastModifiedTime(file));
+            }
+        }
+    }
+
+    public void testStartupRestoresFilesWhilePurgeIsScheduled() throws Exception {
+        Path directory = Path.of(cacheDirPath).toAbsolutePath();
+        for (int i = 1; i <= 3; i++) {
+            Files.write(directory.resolve("a" + i), new byte[100]);
+        }
+
+        LocalCache cache;
+        try (StartupScanPause pause = new StartupScanPause(directory)) {
+            cache = createPurgeCache();
+            try {
+                pause.awaitSnapshot();
+                // Hold purge mode open to model a purge worker that has been scheduled but has not run.
+                cache.setPurgeMode(true);
+            } finally {
+                pause.release();
+                try {
+                    cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+                } finally {
+                    cache.setPurgeMode(false);
+                }
+            }
+        }
+
+        store(cache, "a4", 90);
+        awaitPurge(cache);
+        try (var files = Files.list(directory)) {
+            assertEquals("Restored files must count toward the next purge", 2L, files.count());
+        }
+        assertTrue(Files.exists(directory.resolve("a4")));
+    }
+
+    public void testStartupReportsFailure() throws Exception {
+        Path missing = Path.of(cacheDirPath).resolve("missing");
+        var cacheLogger = (ch.qos.logback.classic.Logger) LocalCache.LOG;
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        cacheLogger.addAppender(appender);
+        try {
+            LocalCache cache = new LocalCache(missing.toString(), tempDirPath, 400, 0.95, 0.70, null);
+            ExecutionException failure = Assert.assertThrows(ExecutionException.class,
+                    () -> cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains(missing.toString()));
+        } finally {
+            cacheLogger.detachAppender(appender);
+            appender.stop();
+        }
+        assertTrue("Asynchronous startup failures must identify the affected directory",
+                appender.list.stream().anyMatch(event -> event.getLevel() == Level.ERROR
+                        && event.getFormattedMessage().contains(missing.toString())
+                        && event.getThrowableProxy() != null));
+    }
+
+    private static final class StartupScanPause extends UnsynchronizedAppenderBase<ILoggingEvent>
+            implements AutoCloseable {
+        private final CountDownLatch scanned = new CountDownLatch(1);
+        private final CountDownLatch resume = new CountDownLatch(1);
+        private final ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LocalCache.LOG;
+        private final String scanMessage;
+
+        private StartupScanPause(Path directory) {
+            scanMessage = "directoryPath = " + directory.toString().replace('\\', '/');
+            start();
+            logger.addAppender(this);
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            // The startup job logs this path after taking its directory snapshot.
+            if (scanMessage.equals(event.getFormattedMessage())) {
+                scanned.countDown();
+                try {
+                    assertTrue("Startup scan was not released", resume.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+        }
+
+        private void awaitSnapshot() throws InterruptedException {
+            assertTrue("Startup did not enumerate the cache", scanned.await(WAIT_SECONDS, TimeUnit.SECONDS));
+        }
+
+        private void release() {
+            resume.countDown();
+        }
+
+        @Override
+        public void close() {
+            release();
+            logger.detachAppender(this);
+            stop();
+        }
+    }
+
+    private LocalCache createPurgeCache() throws IOException, ClassNotFoundException {
+        AsyncUploadCache pendingFiles = new AsyncUploadCache();
+        pendingFiles.init(tempDirPath, cacheDirPath, 100);
+        pendingFiles.reset();
+        return new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, pendingFiles);
+    }
+
+    private static void store(LocalCache cache, String key, int size) throws IOException {
+        try (InputStream stored = cache.store(key, new ByteArrayInputStream(new byte[size]))) {
+            assertNotNull(stored);
+        }
+    }
+
+    private static void awaitPurge(LocalCache cache) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        while (cache.isInPurgeMode() && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+        assertFalse("Cache purge did not finish", cache.isInPurgeMode());
     }
 
     /**
