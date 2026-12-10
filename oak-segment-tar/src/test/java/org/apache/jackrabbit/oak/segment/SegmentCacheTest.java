@@ -24,13 +24,19 @@ import static org.apache.jackrabbit.oak.segment.SegmentStore.EMPTY_STORE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -443,6 +449,45 @@ public class SegmentCacheTest {
         assertEquals(0, stats.getMissCount());
         assertEquals(0, stats.getRequestCount());
         assertEquals(0, stats.getEvictionCount());
+    }
+
+    /**
+     * Preserves concurrent hit counts for both cache implementations and after stats reset.
+     */
+    @Test
+    public void concurrentHitCountsAreNotLost() throws Exception {
+        cache.putSegment(segment1);
+        SegmentCache emptyCache = newSegmentCache(0);
+        int hitsPerWorker = 100_000;
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        try {
+            List<Future<Void>> results = new ArrayList<>();
+            for (int worker = 0; worker < 4; worker++) {
+                results.add(workers.submit(() -> {
+                    for (int hit = 0; hit < hitsPerWorker; hit++) {
+                        id1.getSegment();
+                        emptyCache.recordHit(id1);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<Void> result : results) {
+                result.get(30, TimeUnit.SECONDS);
+            }
+            assertEquals(4L * hitsPerWorker, cache.getCacheStats().getHitCount());
+            assertEquals(4L * hitsPerWorker, emptyCache.getCacheStats().getHitCount());
+            cache.getCacheStats().resetStats();
+            emptyCache.getCacheStats().resetStats();
+            assertEquals(0, cache.getCacheStats().getHitCount());
+            assertEquals(0, emptyCache.getCacheStats().getHitCount());
+            id1.getSegment();
+            emptyCache.recordHit(id1);
+            assertEquals(1, cache.getCacheStats().getHitCount());
+            assertEquals(1, emptyCache.getCacheStats().getHitCount());
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     /** Waits until {@code id} is no longer memoised in L1 (eviction runs asynchronously). */
