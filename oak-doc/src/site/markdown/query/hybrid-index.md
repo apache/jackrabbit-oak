@@ -146,19 +146,22 @@ Here:
                 + ...
 ```
 
-Here we create new buckets of index values which simplifies pruning. New buckets get created after each successful async indexer run, and older buckets get removed. The bucket have a structure similar to tje content mirror store strategy.
+Here we create new buckets of index values which simplifies pruning. The bucket has a structure similar to the content mirror store strategy.
 
-For each indexed property, we keep a head property which refers to the current active bucket. This is changed by IndexPruner. In addition, there is a previous bucket to refer to the last active bucket.
+For each indexed property, we keep a `head` property which refers to the current active bucket. This is changed by `PropertyIndexCleaner`. In addition, there is a `previous` bucket to refer to the last active bucket.
 
-On each run of IndexPruner:
+To avoid purging a `previous` bucket before an async indexing cycle started at or after the switch has completed and before `IndexTracker` instances across the cluster (including asynchronous index opens) have caught up, bucket release is gated as follows (controlled by feature toggle `FT_OAK-12574`, enabled by default):
 
-* Check if IndexStatsMBean#LastIndexedTime is changed from last known time.
-* If changed then:
-  * Create a new bucket by incrementing the current head value.
-  * Set previous to current head.
-  * Set head to new head value.
-  * Set lastUpdated on previous bucket to now.
-* Remove all other buckets.
+On each run of `PropertyIndexCleaner`:
+
+* Check if `IndexStatsMBean#LastIndexedTime` (`lastIndexedTo`) has changed since the last known time (or if a covered `previous` bucket is still awaiting retention / tracker catch-up).
+* If a `previous` bucket exists:
+  * Retrieve the lane's completed async checkpoint (`/:async/<lane>`) and verify its snapshot was created at or after the switch commit (`head` has moved past `previous`); once verified, record `coveredAt` (cleaner clock) and `coveredAsyncIndexedTo` on the `previous` bucket.
+  * Keep the `previous` bucket until the retention window (`max(60s, propIndexCleanerIntervalInSecs / 2)`, 300 seconds by default — covering cluster write propagation and remote `IndexTracker` refresh) has elapsed on the cleaner's clock and the local `IndexTracker` has opened at least `coveredAsyncIndexedTo` (capped at `max(5m, 10 * retention)` with a `WARN` if a persisted index fails to reopen).
+* Once the `previous` bucket can be released:
+  * If `lastIndexedTo` has advanced and `head` is non-empty: create a new bucket by incrementing the current `head` value, set `previous` to current `head`, set `head` to the new bucket, and record `asyncIndexedToTimeAtSwitch` on the switched-out bucket.
+  * Otherwise (empty `head`, or repository idle since coverage): remove the `previous` reference without creating a new empty bucket.
+* Remove all buckets other than `head` and `previous`.
 
 We require both head and previous bucket as there is some overlap between content in previous.
 

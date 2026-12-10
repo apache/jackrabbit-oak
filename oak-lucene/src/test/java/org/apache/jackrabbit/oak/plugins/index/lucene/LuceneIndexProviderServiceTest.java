@@ -403,6 +403,21 @@ public class LuceneIndexProviderServiceTest {
         assertEquals(1, sr.length);
 
         assertEquals(142L, sr[0].getProperty("scheduler.period"));
+        PropertyIndexCleaner cleaner = (PropertyIndexCleaner) context.bundleContext().getService(sr[0]);
+        assertEquals(TimeUnit.SECONDS.toMillis(142) / 2, cleaner.getBucketRetentionMillis());
+    }
+
+    @Test
+    public void cleanerRegistrationMinimumRetentionFloor() throws Exception {
+        Map<String, Object> config = getDefaultConfig();
+        config.put("propIndexCleanerIntervalInSecs", 10);
+
+        MockOsgi.activate(service, context.bundleContext(), config);
+        ServiceReference[] sr = context.bundleContext().getAllServiceReferences(Runnable.class.getName(),
+                "(scheduler.name=" + PropertyIndexCleaner.class.getName() + ")");
+        assertEquals(1, sr.length);
+        PropertyIndexCleaner cleaner = (PropertyIndexCleaner) context.bundleContext().getService(sr[0]);
+        assertEquals(TimeUnit.SECONDS.toMillis(60), cleaner.getBucketRetentionMillis());
     }
 
     @Test
