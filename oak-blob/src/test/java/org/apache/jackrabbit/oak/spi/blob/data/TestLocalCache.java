@@ -22,6 +22,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -525,6 +526,124 @@ public class TestLocalCache extends TestCase {
         assertEquals(upload, staged.getFile());
         assertTrue(upload.isFile());
         assertFalse(Files.exists(directory.resolve("upload")));
+    }
+
+    public void testPartialStartupFailureKeepsDiscoveredFilesAccountedFor() throws Exception {
+        Path directory = Path.of(cacheDirPath);
+        Files.write(directory.resolve("cold1"), new byte[260]);
+        Files.write(directory.resolve("cold2"), new byte[60]);
+        AtomicInteger reads = new AtomicInteger();
+        LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, createPendingUploadCache()) {
+            @Override
+            BasicFileAttributes readCacheFileAttributes(File file) throws IOException {
+                if (reads.incrementAndGet() == 2) {
+                    throw new UncheckedIOException(new IOException("Interrupted metadata scan"));
+                }
+                return super.readCacheFileAttributes(file);
+            }
+        };
+        try {
+            ExecutionException failure = Assert.assertThrows(ExecutionException.class,
+                    () -> cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS));
+            assertTrue(failure.getCause().getMessage().contains("Interrupted metadata scan"));
+            store(cache, "too-large", 350);
+            assertFalse("Files staged before the failure must count toward admission",
+                    Files.exists(directory.resolve("too-large")));
+        } finally {
+            cache.close();
+        }
+    }
+
+    public void testPendingUploadRegistrationDoesNotBlockDownloadAdmission() throws Exception {
+        CountDownLatch registering = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        AsyncUploadCache pending = new AsyncUploadCache() {
+            @Override
+            public AsyncUploadCacheResult add(String fileName) throws IOException {
+                registering.countDown();
+                try {
+                    assertTrue("Upload registration was not released", resume.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+                return super.add(fileName);
+            }
+        };
+        pending.init(tempDirPath, cacheDirPath, 100);
+        pending.reset();
+        LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, pending);
+        cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            File upload = Files.write(Path.of(tempDirPath, "upload-source"), new byte[40]).toFile();
+            var staged = workers.submit(() -> cache.store("upload", upload, true));
+            assertTrue("Upload did not start registering", registering.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            workers.submit(() -> {
+                store(cache, "download", 40);
+                return null;
+            }).get(5, TimeUnit.SECONDS);
+            assertTrue(Files.exists(Path.of(cacheDirPath, "download")));
+            cache.delete("upload");
+            assertTrue("An upload being registered must be protected from deletion",
+                    Files.isRegularFile(Path.of(cacheDirPath, "upload")));
+            resume.countDown();
+            assertTrue(staged.get(WAIT_SECONDS, TimeUnit.SECONDS).canAsyncUpload());
+        } finally {
+            resume.countDown();
+            workers.shutdown();
+            assertTrue(workers.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS));
+            cache.close();
+        }
+    }
+
+    public void testClosingDuringDownloadKeepsFileOutOfCache() throws Exception {
+        LocalCache cache = createPurgeCache();
+        cache.awaitInitialization(WAIT_SECONDS, TimeUnit.SECONDS);
+        CountDownLatch copying = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        InputStream source = new InputStream() {
+            private final InputStream data = new ByteArrayInputStream(new byte[40]);
+
+            @Override
+            public int read() throws IOException {
+                awaitResume();
+                return data.read();
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                awaitResume();
+                return data.read(buffer, offset, length);
+            }
+
+            private void awaitResume() throws IOException {
+                copying.countDown();
+                try {
+                    assertTrue("Download was not released", resume.await(WAIT_SECONDS, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(e);
+                }
+            }
+        };
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            var download = worker.submit(() -> {
+                try (InputStream result = cache.store("download", source)) {
+                    return result.readAllBytes().length;
+                }
+            });
+            assertTrue("Download did not start copying", copying.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            cache.close();
+            resume.countDown();
+            assertEquals(Integer.valueOf(40), download.get(WAIT_SECONDS, TimeUnit.SECONDS));
+            assertFalse("The download completed after close", Files.exists(Path.of(cacheDirPath, "download")));
+        } finally {
+            resume.countDown();
+            worker.shutdown();
+            assertTrue(worker.awaitTermination(WAIT_SECONDS, TimeUnit.SECONDS));
+        }
     }
 
     public void testStartupRestoresFilesWhilePurgeIsScheduled() throws Exception {
