@@ -38,7 +38,7 @@ import static org.junit.Assert.assertTrue;
 
 public class ExternalUserPasswordHookTest {
 
-    private final ExternalUserPasswordHook hook = new ExternalUserPasswordHook();
+    private final ExternalUserPasswordHook hook = new ExternalUserPasswordHook("/");
 
     private static NodeBuilder user(NodeBuilder parent, String name, boolean external, boolean password, boolean pwdNode) {
         NodeBuilder user = parent.child(name)
@@ -60,6 +60,23 @@ public class ExternalUserPasswordHookTest {
 
     private NodeState process(NodeState before, NodeState after) {
         return hook.processCommit(before, after, CommitInfo.EMPTY);
+    }
+
+    @Test
+    public void testOnlyUserRootProcessed() {
+        NodeBuilder builder = EMPTY_NODE.builder();
+        NodeState before = squeeze(builder.getNodeState());
+        builder = before.builder();
+        user(builder.child("custom").child("users").child("folder"), "inside", true, true, true);
+        user(builder.child("custom").child("other"), "sibling", true, true, false);
+        user(builder.child("content"), "outside", true, true, false);
+
+        NodeState after = new ExternalUserPasswordHook("/custom/users").processCommit(before, builder.getNodeState(), CommitInfo.EMPTY);
+        NodeState inside = after.getChildNode("custom").getChildNode("users").getChildNode("folder").getChildNode("inside");
+        assertFalse(inside.hasProperty(REP_PASSWORD));
+        assertFalse(inside.hasChildNode(REP_PWD));
+        assertTrue(after.getChildNode("custom").getChildNode("other").getChildNode("sibling").hasProperty(REP_PASSWORD));
+        assertTrue(after.getChildNode("content").getChildNode("outside").hasProperty(REP_PASSWORD));
     }
 
     @Test

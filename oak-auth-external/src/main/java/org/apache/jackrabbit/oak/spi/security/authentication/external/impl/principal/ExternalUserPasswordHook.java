@@ -16,6 +16,7 @@
  */
 package org.apache.jackrabbit.oak.spi.security.authentication.external.impl.principal;
 
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.PostValidationHook;
 import org.apache.jackrabbit.oak.spi.state.DefaultNodeStateDiff;
@@ -36,27 +37,35 @@ import static org.apache.jackrabbit.oak.spi.security.user.UserConstants.REP_PWD;
 
 /**
  * {@code PostValidationHook} removing local passwords from external users that are
- * added or modified in a commit. It must run after validation, because removing
- * {@code rep:password} is rejected by the default user validator.
+ * added or modified in a commit below the configured user root. It must run after
+ * validation, because removing {@code rep:password} is rejected by the default user validator.
  */
 class ExternalUserPasswordHook implements PostValidationHook {
 
     private static final Logger log = LoggerFactory.getLogger(ExternalUserPasswordHook.class);
 
+    private final String userRootPath;
+
+    ExternalUserPasswordHook(@NotNull String userRootPath) {
+        this.userRootPath = userRootPath;
+    }
+
     @NotNull
     @Override
     public NodeState processCommit(NodeState before, NodeState after, CommitInfo info) {
         NodeBuilder builder = after.builder();
-        after.compareAgainstBaseState(before, new Diff(builder));
+        after.compareAgainstBaseState(before, new Diff(builder, PathUtils.ROOT_PATH));
         return builder.getNodeState();
     }
 
-    private static final class Diff extends DefaultNodeStateDiff {
+    private final class Diff extends DefaultNodeStateDiff {
 
         private final NodeBuilder builder;
+        private final String path;
 
-        private Diff(@NotNull NodeBuilder builder) {
+        private Diff(@NotNull NodeBuilder builder, @NotNull String path) {
             this.builder = builder;
+            this.path = path;
         }
 
         @Override
@@ -66,12 +75,13 @@ class ExternalUserPasswordHook implements PostValidationHook {
 
         @Override
         public boolean childNodeChanged(String name, NodeState before, NodeState after) {
-            if (NodeStateUtils.isHidden(name)) {
+            String childPath = PathUtils.concat(path, name);
+            if (NodeStateUtils.isHidden(name) || !isRelevant(childPath)) {
                 return true;
             }
             NodeBuilder child = builder.getChildNode(name);
             if (!NT_REP_USER.equals(after.getName(JCR_PRIMARYTYPE))) {
-                return after.compareAgainstBaseState(before, new Diff(child));
+                return after.compareAgainstBaseState(before, new Diff(child, childPath));
             }
             if (after.hasProperty(REP_EXTERNAL_ID) && (after.hasProperty(REP_PASSWORD) || after.hasChildNode(REP_PWD))) {
                 child.removeProperty(REP_PASSWORD);
@@ -80,6 +90,11 @@ class ExternalUserPasswordHook implements PostValidationHook {
             }
             // users cannot contain other authorizables
             return true;
+        }
+
+        private boolean isRelevant(@NotNull String childPath) {
+            return PathUtils.isAncestor(childPath, userRootPath) || PathUtils.isAncestor(userRootPath, childPath)
+                    || userRootPath.equals(childPath);
         }
     }
 }
