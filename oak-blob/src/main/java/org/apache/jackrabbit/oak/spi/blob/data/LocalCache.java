@@ -24,27 +24,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
-import java.util.stream.Stream;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
@@ -87,16 +77,11 @@ public class LocalCache {
 
     private final CompletableFuture<Void> initialization;
 
-    private final ReentrantReadWriteLock fileAdmission = new ReentrantReadWriteLock();
-    private final Map<String, Integer> registeringUploads = new ConcurrentHashMap<>();
-
     /**
      * If true cache is in purgeMode and not available. All operation would be
      * no-op.
      */
     private volatile boolean purgeMode;
-
-    private volatile boolean closed;
     
     private AsyncUploadCache asyncUploadCache;
     
@@ -133,10 +118,8 @@ public class LocalCache {
         this.asyncUploadCache = asyncUploadCache;
         initialization = CompletableFuture.runAsync(new CacheBuildJob(), task -> new Thread(task).start())
                 .whenComplete((ignored, failure) -> {
-                    cache.finishRestore();
                     if (failure != null) {
-                        LOG.error("Could not initialize local cache at [{}]. Check access to the cache directory.",
-                                directory, failure);
+                        LOG.error("Could not initialize local cache at [{}].", directory, failure);
                     }
                 });
     }
@@ -162,7 +145,7 @@ public class LocalCache {
         fileName = fileName.replace("\\", "/");
         File f = getFile(fileName);
         long length = 0;
-        if (closed || !f.exists() || isInPurgeMode()) {
+        if (!f.exists() || isInPurgeMode()) {
             OutputStream out = null;
             File transFile = null;
             try {
@@ -173,30 +156,34 @@ public class LocalCache {
             } finally {
                 IOUtils.closeQuietly(out);
             }
-            fileAdmission.readLock().lock();
-            try {
-                if (!admitFile(fileName, transFile, f, length)) {
-                    f = transFile;
+            // rename the file to local fs cache
+            if (canAdmitFile(length)
+                && (f.getParentFile().exists() || f.getParentFile().mkdirs())
+                && transFile.renameTo(f) && f.exists()) {
+                if (transFile.exists() && transFile.delete()) {
+                    LOG.info("tmp file [{}] not deleted successfully",
+                        transFile.getAbsolutePath());
                 }
-            } finally {
-                fileAdmission.readLock().unlock();
+                transFile = null;
+                LOG.debug(
+                    "file [{}] doesn't exists. adding to local cache using inputstream.",
+                    fileName);
+                cache.put(fileName, f.length());
+            } else {
+                LOG.debug(
+                    "file [{}] doesn't exists. returning transient file [{}].",
+                    fileName, transFile.getAbsolutePath());
+                f = transFile;
             }
         } else {
             if (in instanceof BackendResourceAbortable) {
                 ((BackendResourceAbortable) in).abort();
             }
-            fileAdmission.readLock().lock();
-            try {
-                if (!closed) {
-                    f.setLastModified(System.currentTimeMillis());
-                    LOG.debug(
-                        "file [{}]  exists. adding to local cache using inputstream.",
-                        fileName);
-                    cache.put(fileName, f.length());
-                }
-            } finally {
-                fileAdmission.readLock().unlock();
-            }
+            f.setLastModified(System.currentTimeMillis());
+            LOG.debug(
+                "file [{}]  exists. adding to local cache using inputstream.",
+                fileName);
+            cache.put(fileName, f.length());
         }
         tryPurge();
         return new AutoClosingLazyFileInputStream(f);
@@ -241,47 +228,32 @@ public class LocalCache {
             boolean tryForAsyncUpload) throws IOException {
         fileName = fileName.replace("\\", "/");
         File dest = getFile(fileName);
+        File parent = dest.getParentFile();
         AsyncUploadCacheResult result = new AsyncUploadCacheResult();
         result.setFile(src);
         result.setAsyncUpload(false);
-        boolean registering = false;
-        fileAdmission.readLock().lock();
-        try {
-            if (closed) {
-                return result;
+        boolean destExists = false;
+        if ((destExists = dest.exists())
+            || (src.exists() && !dest.exists() && !src.equals(dest)
+                && canAdmitFile(src.length())
+                && (parent.exists() || parent.mkdirs()) && (src.renameTo(dest)))) {
+            if (destExists) {
+                dest.setLastModified(System.currentTimeMillis());
             }
-            if (tryForAsyncUpload) {
-                // Protect the file while the pending upload is being recorded.
-                registeringUploads.merge(fileName, 1, Integer::sum);
-                registering = true;
-            }
-            boolean destExists = false;
-            if ((destExists = dest.exists())
-                || (src.exists() && !dest.exists() && !src.equals(dest)
-                    && admitFile(fileName, src, dest, src.length()))) {
-                if (destExists) {
-                    dest.setLastModified(System.currentTimeMillis());
-                    cache.put(fileName, dest.length());
-                }
-                LOG.debug("file [{}] moved to [{}] ", src.getAbsolutePath(), dest.getAbsolutePath());
-                LOG.debug(
-                    "file [{}]  exists= [{}] added to local cache, isLastModified [{}]",
-                    new Object[] { dest.getAbsolutePath(), dest.exists(),
-                        destExists });
+            LOG.debug("file [{}] moved to [{}] ", src.getAbsolutePath(), dest.getAbsolutePath());
+            LOG.debug(
+                "file [{}]  exists= [{}] added to local cache, isLastModified [{}]",
+                new Object[] { dest.getAbsolutePath(), dest.exists(),
+                    destExists });
             
-                result.setFile(dest);
-                if (tryForAsyncUpload) {
-                    result.setAsyncUpload(asyncUploadCache.add(fileName).canAsyncUpload());
-                }
-            } else {
-                LOG.info("file [{}] exists= [{}] not added to local cache.",
-                    fileName, destExists);
+            cache.put(fileName, dest.length());
+            result.setFile(dest);
+            if (tryForAsyncUpload) {
+                result.setAsyncUpload(asyncUploadCache.add(fileName).canAsyncUpload());
             }
-        } finally {
-            if (registering) {
-                registeringUploads.computeIfPresent(fileName, (name, count) -> count == 1 ? null : count - 1);
-            }
-            fileAdmission.readLock().unlock();
+        } else {
+            LOG.info("file [{}] exists= [{}] not added to local cache.",
+                fileName, destExists);
         }
         tryPurge();
         return result;
@@ -319,7 +291,7 @@ public class LocalCache {
         } else {
             // touch entry in LRU caches
             f.setLastModified(System.currentTimeMillis());
-            cache.recordAccess(fileName, f);
+            cache.get(fileName);
             return f;
         }
     }
@@ -360,36 +332,28 @@ public class LocalCache {
     }
 
     /**
-     * Stop background cache changes and retry previously failed deletions.
+     * Close the cache. Cache maintain set of files which it was not able to
+     * delete successfully. This method will an attempt to delete all
+     * unsuccessful delete files.
      */
     public void close() {
         LOG.debug("close");
-        closed = true;
-        fileAdmission.writeLock().lock();
-        try {
-            synchronized (cache) {
-                // Wait for active admission and deletion before the directory can be reused.
-                deleteOldFiles();
-            }
-        } finally {
-            fileAdmission.writeLock().unlock();
-        }
+        deleteOldFiles();
     }
 
-    private boolean admitFile(String name, File source, File destination, long length) {
-        if (closed || purgeMode) {
-            return false;
+    /**
+     * Check if cache can admit file of given length.
+     * @param length of the file.
+     * @return true if yes else return false.
+     */
+    private boolean canAdmitFile(final long length) {
+      //order is important here
+        boolean value = !isInPurgeMode() && (cache.canAdmitFile(length));
+        if (!value) {
+            LOG.debug("cannot admit file of length=[{}] and currentSizeInBytes=[{}] ",
+                length, cache.currentSizeInBytes);
         }
-        synchronized (cache) {
-            File parent = destination.getParentFile();
-            if (purgeMode || !cache.canAdmitFile(length)
-                    || (!parent.exists() && !parent.mkdirs()) || !source.renameTo(destination)) {
-                return false;
-            }
-            // A purge scheduled during the rename must see the new file in the index.
-            cache.registerFile(name, length);
-            return true;
-        }
+        return value;
     }
 
     /**
@@ -470,9 +434,6 @@ public class LocalCache {
      * seperate thread.
      */
     synchronized void tryPurge() {
-        if (closed) {
-            return;
-        }
         if (!isInPurgeMode()
             && cache.currentSizeInBytes > cache.cachePurgeTrigSize) {
             setPurgeMode(true);
@@ -497,10 +458,6 @@ public class LocalCache {
         private static final long serialVersionUID = 1L;
 
         volatile long currentSizeInBytes;
-
-        private Map<String, Long> pendingRestore = new HashMap<>();
-        private Set<String> startupRemovals = new HashSet<>();
-        private long pendingRestoreSize;
 
         final long maxSizeInBytes;
 
@@ -530,7 +487,7 @@ public class LocalCache {
             try {
                 // not removing file from local cache, if there is in progress
                 // async upload on it.
-                if (registeringUploads.containsKey(fileName) || asyncUploadCache.hasEntry(fileName, false)) {
+                if (asyncUploadCache.hasEntry(fileName, false)) {
                     LOG.info(
                         "AsyncUploadCache upload contains file [{}]. Not removing it from LocalCache.",
                         fileName);
@@ -542,7 +499,6 @@ public class LocalCache {
             }
             Long flength = null;
             if (tryDelete(fileName)) {
-                forgetRestoredFile(fileName);
                 flength = super.remove(key);
                 if (flength != null) {
                     LOG.debug("cache entry [{}], with size [{}] removed.",
@@ -551,7 +507,6 @@ public class LocalCache {
                 }
             } else if (!getFile(fileName).exists()) {
                 // second attempt. remove from cache if file doesn't exists
-                forgetRestoredFile(fileName);
                 flength = super.remove(key);
                 if (flength != null) {
                     LOG.debug(
@@ -568,88 +523,34 @@ public class LocalCache {
 
         @Override
         public Long put(final String fileName, final Long value) {
-            if (closed || purgeMode) {
+            if( isInPurgeMode()) {
+                LOG.debug("cache is purge mode: put is no-op");
                 return null;
             }
             synchronized (this) {
-                if (closed || purgeMode) {
-                    return null;
+                Long oldValue = cache.get(fileName);
+                if (oldValue == null) {
+                    long flength = value.longValue();
+                    currentSizeInBytes += flength;
+                    return super.put(fileName.replace("\\", "/"), value);
                 }
-                return registerFile(fileName.replace('\\', '/'), value);
+                toBeDeleted.remove(fileName);
+                return oldValue;
             }
-        }
-
-        private Long registerFile(String name, long size) {
-            Long previousSize = super.get(name);
-            if (previousSize == null) {
-                return insert(name, size);
-            }
-            toBeDeleted.remove(name);
-            return previousSize;
         }
         
-        synchronized boolean stageRestore(String name, long size) {
-            if (closed || containsKey(name) || startupRemovals.contains(name)
-                    || pendingRestore.putIfAbsent(name, size) != null) {
-                return false;
-            }
-            pendingRestoreSize += size;
-            return true;
-        }
-
-        synchronized void restore(List<CacheFile> files) {
-            if (closed || pendingRestore.isEmpty()) {
+        void restore(String fileName, File file) {
+            if (purgeMode) {
                 return;
             }
-            // Restoring a file is not an access. Evict it before files used during startup.
-            Map<String, Long> foreground = new LinkedHashMap<>(this);
-            super.clear();
-            for (CacheFile entry : files) {
-                Long size = removePendingRestore(entry.name());
-                if (size != null) {
-                    currentSizeInBytes += size;
-                    super.put(entry.name(), size);
+            synchronized (this) {
+                // containsKey leaves the order of an access-ordered map alone.
+                if (!purgeMode && !containsKey(fileName) && file.isFile()) {
+                    long length = file.length();
+                    super.put(fileName, length);
+                    currentSizeInBytes += length;
                 }
             }
-            foreground.forEach((name, size) -> super.put(name, size));
-        }
-
-        private void forgetRestoredFile(String name) {
-            if (pendingRestore != null) {
-                // The scanner may have read the file's metadata before this deletion.
-                startupRemovals.add(name);
-                removePendingRestore(name);
-            }
-        }
-
-        private Long removePendingRestore(String name) {
-            Long size = pendingRestore == null ? null : pendingRestore.remove(name);
-            if (size != null) {
-                pendingRestoreSize -= size;
-            }
-            return size;
-        }
-
-        synchronized void finishRestore() {
-            pendingRestore = null;
-            startupRemovals = null;
-            pendingRestoreSize = 0;
-        }
-
-        void recordAccess(String fileName, File file) {
-            if (!purgeMode) {
-                synchronized (this) {
-                    if (!purgeMode && super.get(fileName) == null && !initialization.isDone() && file.isFile()) {
-                        insert(fileName, file.length());
-                    }
-                }
-            }
-        }
-
-        private Long insert(String fileName, Long length) {
-            removePendingRestore(fileName);
-            currentSizeInBytes += length;
-            return super.put(fileName, length);
         }
 
         @Override
@@ -669,7 +570,7 @@ public class LocalCache {
          * @return true if cache size + length is less than maxSize.
          */
         synchronized boolean canAdmitFile(final long length) {
-            return !closed && currentSizeInBytes + pendingRestoreSize + length < maxSizeInBytes;
+            return cache.currentSizeInBytes + length < cache.maxSizeInBytes;
         }
     }
 
@@ -688,23 +589,17 @@ public class LocalCache {
          */
         @Override
         public void run() {
-            synchronized (cache) {
-                try {
-                    if (closed) {
-                        return;
-                    }
+            try {
+                synchronized (cache) {
                     // first try to delete toBeDeleted files
                     int initialSize = cache.size();
                     LOG.info(" cache purge job started. initial cache entries = [{}]", initialSize);
                     for (String fileName : new ArrayList<String>(toBeDeleted)) {
-                        if (closed) {
-                            return;
-                        }
                         cache.remove(fileName);
                     }
                     int skipCount = 0;
                     Iterator<Map.Entry<String, Long>> itr = cache.entrySet().iterator();
-                    while (!closed && itr.hasNext()) {
+                    while (itr.hasNext()) {
                         Map.Entry<String, Long> entry = itr.next();
                         if (entry.getKey() != null) {
                             if (cache.currentSizeInBytes > cache.cachePurgeResize) {
@@ -724,22 +619,15 @@ public class LocalCache {
                     LOG.info(
                         " cache purge job completed: cleaned [{}] files and currentSizeInBytes = [{}]",
                         (initialSize - cache.size()), cache.currentSizeInBytes);
-                } catch (Exception e) {
-                    LOG.error("error in purge jobs:", e);
-                } finally {
-                    // A startup registration waiting for this lock can trigger another purge.
-                    setPurgeMode(false);
                 }
+            } catch (Exception e) {
+                LOG.error("error in purge jobs:", e);
+            } finally {
+                setPurgeMode(false);
             }
         }
     }
     
-    BasicFileAttributes readCacheFileAttributes(File file) throws IOException {
-        return Files.readAttributes(file.toPath(), BasicFileAttributes.class);
-    }
-
-    private record CacheFile(String name, FileTime lastModified) {}
-
     /**
      * This class implements {@link Runnable} interface to build LRU cache
      * asynchronously.
@@ -748,18 +636,12 @@ public class LocalCache {
 
         
         public void run() {
-            if (closed) {
-                return;
-            }
             long startTime = System.currentTimeMillis();
-            List<File> allFiles;
-            try (Stream<File> files = FileUtils.streamFiles(directory, true, (String[]) null)) {
-                allFiles = files.takeWhile(file -> !closed).toList();
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-            if (closed) {
-                return;
+            ArrayList<File> allFiles = new ArrayList<File>();
+            Iterator<File> it = FileUtils.iterateFiles(directory, null, true);
+            while (it.hasNext()) {
+                File f = it.next();
+                allFiles.add(f);
             }
             long t1 = System.currentTimeMillis();
             LOG.debug("Time taken to recursive [{}] took [{}] sec",
@@ -774,14 +656,10 @@ public class LocalCache {
             tmpPath = tmpPath.replace("\\", "/");
             LOG.debug("tmp path [{}]", tmpPath); 
             long time = System.currentTimeMillis();
-            List<CacheFile> files = new ArrayList<>();
             int count = 0;
-            RuntimeException scanFailure = null;
             for (File f : allFiles) {
-                if (closed) {
-                    return;
-                }
-                try {
+                if (f.exists()) {
+                    count++;
                     String name = f.getPath();
                     String filePath = f.getAbsolutePath();
                     // convert to java path format
@@ -798,29 +676,14 @@ public class LocalCache {
                     if (name.startsWith("/") || name.startsWith("\\")) {
                         name = name.substring(1);
                     }
-                    BasicFileAttributes attributes = readCacheFileAttributes(f);
-                    if (attributes.isRegularFile() && cache.stageRestore(name, attributes.size())) {
-                        files.add(new CacheFile(name, attributes.lastModifiedTime()));
-                    }
-                    count++;
+                    cache.restore(name, f);
+                    tryPurge();
                     long now = System.currentTimeMillis();
                     if (now > time + 10000) {
                         LOG.info("Processed {" + (count) + "}/{" + allFiles.size() + "}");
                         time = now;
                     }
-                } catch (IOException e) {
-                    LOG.debug("Could not read attributes of cache file [{}]", f, e);
-                } catch (RuntimeException e) {
-                    scanFailure = e;
-                    break;
                 }
-            }
-            // Keep completed work even when reading a later file fails.
-            files.sort(Comparator.comparing(CacheFile::lastModified));
-            cache.restore(files);
-            tryPurge();
-            if (scanFailure != null) {
-                throw scanFailure;
             }
             LOG.debug(
                 "Processed [{}]/[{}], currentSizeInBytes = [{}], maxSizeInBytes = [{}], cache.filecount = [{}]",
