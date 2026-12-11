@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.cache.AbstractCacheStats;
@@ -248,7 +249,7 @@ public abstract class SegmentCache {
 
         @Override
         public void recordHit(@NotNull SegmentId id) {
-            stats.hitCount.incrementAndGet();
+            stats.hitCount.increment();
             if (id.isDataSegmentId() && FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.get()) {
                 cache.getIfPresent(id);
             }
@@ -302,7 +303,7 @@ public abstract class SegmentCache {
 
         @Override
         public void recordHit(@NotNull SegmentId id) {
-            stats.hitCount.incrementAndGet();
+            stats.hitCount.increment();
         }
     }
 
@@ -333,7 +334,7 @@ public abstract class SegmentCache {
         final AtomicLong evictionCount = new AtomicLong();
 
         @NotNull
-        final AtomicLong hitCount = new AtomicLong();
+        final LongAdder hitCount = new LongAdder();
 
         @NotNull
         final AtomicLong missCount = new AtomicLong();
@@ -347,7 +348,7 @@ public abstract class SegmentCache {
         @Override
         protected CacheStatsSnapshot getCurrentStats() {
             return new CacheStatsSnapshot(
-                    hitCount.get(),
+                    hitCount.sum(),
                     missCount.get(),
                     loadSuccessCount.get(),
                     loadExceptionCount.get(),
