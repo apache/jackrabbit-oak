@@ -30,6 +30,10 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.commons.io.FileUtils;
@@ -71,6 +75,8 @@ public class LocalCache {
      */
     private final File tmp;
 
+    private final CompletableFuture<Void> initialization;
+
     /**
      * If true cache is in purgeMode and not available. All operation would be
      * no-op.
@@ -85,9 +91,8 @@ public class LocalCache {
     
 
     /**
-     * Build LRU cache of files located at 'path'. It uses lastModified property
-     * of file to build LRU cache. If cache size exceeds limit size, this cache
-     * goes in purge mode. In purge mode any operation to cache is no-op.
+     * Build the LRU cache asynchronously from files located at 'path'.
+     * If the cache size exceeds its limit, it enters purge mode.
      * 
      * @param path file system path
      * @param tmpPath temporary directory used by cache.
@@ -111,7 +116,17 @@ public class LocalCache {
                 (cachePurgeResizeFactor * maxSizeInBytes) });
         cache = new LRUCache(maxSizeInBytes, cachePurgeTrigFactor, cachePurgeResizeFactor);
         this.asyncUploadCache = asyncUploadCache;
-        new Thread(new CacheBuildJob()).start();
+        initialization = CompletableFuture.runAsync(new CacheBuildJob(), task -> new Thread(task).start())
+                .whenComplete((ignored, failure) -> {
+                    if (failure != null) {
+                        LOG.error("Could not initialize local cache at [{}].", directory, failure);
+                    }
+                });
+    }
+
+    void awaitInitialization(long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        initialization.get(timeout, unit);
     }
 
     /**
@@ -524,6 +539,20 @@ public class LocalCache {
             }
         }
         
+        void restore(String fileName, File file) {
+            if (purgeMode) {
+                return;
+            }
+            synchronized (this) {
+                // containsKey leaves the order of an access-ordered map alone.
+                if (!purgeMode && !containsKey(fileName) && file.isFile()) {
+                    long length = file.length();
+                    super.put(fileName, length);
+                    currentSizeInBytes += length;
+                }
+            }
+        }
+
         @Override
         public Long get(Object key) {
             if( isInPurgeMode()) {
@@ -647,7 +676,8 @@ public class LocalCache {
                     if (name.startsWith("/") || name.startsWith("\\")) {
                         name = name.substring(1);
                     }
-                    store(name, f);
+                    cache.restore(name, f);
+                    tryPurge();
                     long now = System.currentTimeMillis();
                     if (now > time + 10000) {
                         LOG.info("Processed {" + (count) + "}/{" + allFiles.size() + "}");
