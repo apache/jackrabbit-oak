@@ -102,19 +102,20 @@ public class SegmentCacheMaintenanceTest {
     /** Changing the policy does not alter an existing cache. */
     @Test
     public void existingSegmentCacheRetainsModeAfterPolicyChange() throws InterruptedException {
-        SegmentId id = Mockito.spy(new SegmentId(SegmentStore.EMPTY_STORE, 1L, 0xa000000000000001L));
+        SegmentId id = new SegmentId(SegmentStore.EMPTY_STORE, 1L, 0xa000000000000001L);
         Segment segment = Mockito.mock(Segment.class);
         Mockito.when(segment.getSegmentId()).thenReturn(id);
         Mockito.when(segment.estimateMemoryUsage()).thenReturn(1);
         AtomicReference<Thread> callbackThread = new AtomicReference<>();
         CountDownLatch removed = new CountDownLatch(1);
+        SegmentCache cache = SegmentCache.newSegmentCache(1);
+        cache.putSegment(segment);
+        // Stubbed after the put, so only the removal callback reaches it (the weigher calls it on put)
         Mockito.doAnswer(invocation -> {
             callbackThread.set(Thread.currentThread());
             removed.countDown();
-            return invocation.callRealMethod();
-        }).when(id).compareAndUnload(segment);
-        SegmentCache cache = SegmentCache.newSegmentCache(1);
-        cache.putSegment(segment);
+            return 1;
+        }).when(segment).estimateMemoryUsage();
 
         SegmentCacheMaintenance.ASYNC_ENABLED.set(false);
         cache.clear();
@@ -123,19 +124,20 @@ public class SegmentCacheMaintenanceTest {
     }
 
     static void assertSegmentCacheCallbackMode(boolean async) throws InterruptedException {
-        SegmentId id = Mockito.spy(new SegmentId(SegmentStore.EMPTY_STORE, 1L, 0xa000000000000001L));
+        SegmentId id = new SegmentId(SegmentStore.EMPTY_STORE, 1L, 0xa000000000000001L);
         Segment segment = Mockito.mock(Segment.class);
         Mockito.when(segment.getSegmentId()).thenReturn(id);
         Mockito.when(segment.estimateMemoryUsage()).thenReturn(1);
         AtomicReference<Thread> callbackThread = new AtomicReference<>();
         CountDownLatch removed = new CountDownLatch(1);
+        SegmentCache cache = SegmentCache.newSegmentCache(1);
+        cache.putSegment(segment);
+        // Stubbed after the put, so only the removal callback reaches it (the weigher calls it on put)
         Mockito.doAnswer(invocation -> {
             callbackThread.set(Thread.currentThread());
             removed.countDown();
-            return invocation.callRealMethod();
-        }).when(id).compareAndUnload(segment);
-        SegmentCache cache = SegmentCache.newSegmentCache(1);
-        cache.putSegment(segment);
+            return 1;
+        }).when(segment).estimateMemoryUsage();
         cache.clear();
         assertCallbackMode(async, removed, callbackThread);
     }

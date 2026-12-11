@@ -21,17 +21,12 @@ package org.apache.jackrabbit.oak.segment;
 import static org.apache.jackrabbit.oak.segment.CacheWeights.OBJECT_HEADER_SIZE;
 import static org.apache.jackrabbit.oak.segment.SegmentStore.EMPTY_STORE;
 
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.VarHandle;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 import org.apache.jackrabbit.oak.commons.StringUtils;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Segment identifier. There are two types of segments: data segments, and bulk
@@ -44,19 +39,6 @@ public class SegmentId implements Comparable<SegmentId> {
      * A {@code null} segment id not representing any segment.
      */
     public static final SegmentId NULL = new SegmentId(EMPTY_STORE, 0, 0);
-
-    /** Logger instance */
-    private static final Logger log = LoggerFactory.getLogger(SegmentId.class);
-
-    /** Handle for the compare-and-clear used by {@link #compareAndUnload(Segment)}. */
-    private static final VarHandle SEGMENT;
-    static {
-        try {
-            SEGMENT = MethodHandles.lookup().findVarHandle(SegmentId.class, "segment", Segment.class);
-        } catch (ReflectiveOperationException e) {
-            throw new ExceptionInInitializerError(e);
-        }
-    }
 
     /**
      * Checks whether this is a data segment identifier.
@@ -76,12 +58,8 @@ public class SegmentId implements Comparable<SegmentId> {
 
     private final long creationTime;
 
-    /** Callback called whenever an underlying and locally memoised segment is accessed */
-    @NotNull
-    private final Consumer<SegmentId> onAccess;
-
     /**
-     * The gc generation of this segment or -1 if unknown.
+     * The gc generation of this segment, or {@code null} until first requested or written.
      */
     @Nullable
     private GCGeneration gcGeneration;
@@ -93,39 +71,22 @@ public class SegmentId implements Comparable<SegmentId> {
     private String gcInfo;
 
     /**
-     * A reference to the segment object, if it is available in memory. It is
-     * used for fast lookup.
+     * The segment while it is still being written and therefore not yet readable from the store.
+     * Set by the {@link SegmentBufferWriter} that owns it and cleared once it has been flushed.
      */
-    private volatile Segment segment;
+    private volatile Segment unflushed;
 
     /**
-     * Create a new segment id with access tracking.
-     *
-     * @param store    store this id belongs to
-     * @param msb      most significant bits of this id
-     * @param lsb      least significant bits of this id
-     * @param onAccess callback invoked whenever the locally memoised segment is accessed
-     *                 ({@link #getSegment()}); receives {@code this} (e.g. to notify {@link SegmentCache}).
-     *                 <p><strong>API note (Oak 2.2.0, OAK-12214):</strong> this parameter type changed from
-     *                 {@link Runnable} to {@link java.util.function.Consumer Consumer}{@code <SegmentId>} for
-     *                 L1-to-L2 propagation; downstream code that constructed ids with a {@code Runnable} must be updated.
-     */
-    public SegmentId(@NotNull SegmentStore store, long msb, long lsb, @NotNull Consumer<SegmentId> onAccess) {
-        this.store = store;
-        this.msb = msb;
-        this.lsb = lsb;
-        this.onAccess = onAccess;
-        this.creationTime = System.currentTimeMillis();
-    }
-
-    /**
-     * Create a new segment id without access tracking.
-     * @param store  store this is belongs to
+     * Create a new segment id.
+     * @param store  store this id belongs to
      * @param msb    most significant bits of this id
      * @param lsb    least significant bits of this id
      */
     public SegmentId(@NotNull SegmentStore store, long msb, long lsb) {
-        this(store, msb, lsb, id -> {});
+        this.store = store;
+        this.msb = msb;
+        this.lsb = lsb;
+        this.creationTime = System.currentTimeMillis();
     }
 
     /**
@@ -155,25 +116,15 @@ public class SegmentId implements Comparable<SegmentId> {
     }
 
     /**
-     * Get the segment identified by this instance. The segment is memoised in this instance's
-     * {@link #segment} field.
+     * Get the segment identified by this instance.
      * @return  the segment identified by this instance.
-     * @see #loaded(Segment)
-     * @see #unloaded()
      */
     @NotNull
     public Segment getSegment() {
-        Segment segment = this.segment;
+        Segment segment = unflushed;
         if (segment == null) {
-            synchronized (this) {
-                segment = this.segment;
-                if (segment == null) {
-                    log.debug("Loading segment {}", this);
-                    return store.readSegment(this);
-                }
-            }
+            return store.readSegment(this);
         }
-        onAccess.accept(this);
         return segment;
     }
 
@@ -212,38 +163,19 @@ public class SegmentId implements Comparable<SegmentId> {
     }
 
     /**
-     * This method should only be called from lower level caches to notify this instance that the
-     * passed {@code segment} has been loaded and should be memoised.
-     * @param segment  segment with this id. If the id doesn't match the behaviour is undefined.
-     * @see #getSegment()
-     * @see #unloaded()
+     * Make the in-progress {@code segment} of a writer readable through this id until
+     * {@link #flushed()} is called.
      */
-    void loaded(@NotNull Segment segment) {
-        this.segment = segment;
+    void writing(@NotNull Segment segment) {
         this.gcGeneration = segment.getGcGeneration();
+        this.unflushed = segment;
     }
 
     /**
-     * This method should only be called from lower level caches to notify this instance that the
-     * passed {@code segment} has been unloaded and should no longer be memoised.
-     * @see #getSegment()
-     * @see #loaded(Segment)
+     * Notify this instance that its segment has been written to the store and is readable from there.
      */
-    void unloaded() {
-        this.segment = null;
-    }
-
-    /**
-     * Like {@link #unloaded()}, but only clears the memoised segment if it is still
-     * {@code expected}. Use this for asynchronous removal notifications, where {@code expected}
-     * may already have been superseded by a concurrent {@link #loaded(Segment)}.
-     *
-     * @param expected the segment that was removed; the field is left untouched if it no longer
-     *                 holds this value
-     * @return {@code true} if {@code expected} was still memoised and has now been cleared
-     */
-    boolean compareAndUnload(@NotNull Segment expected) {
-        return SEGMENT.compareAndSet(this, expected, null);
+    void flushed() {
+        this.unflushed = null;
     }
 
     /**
@@ -273,11 +205,12 @@ public class SegmentId implements Comparable<SegmentId> {
      */
     @NotNull
     public GCGeneration getGcGeneration() {
-        if (gcGeneration == null) {
-            return getSegment().getGcGeneration();
-        } else {
-            return gcGeneration;
+        GCGeneration generation = gcGeneration;
+        if (generation == null) {
+            generation = getSegment().getGcGeneration();
+            gcGeneration = generation;
         }
+        return generation;
     }
 
     // --------------------------------------------------------< Comparable >--
@@ -302,9 +235,8 @@ public class SegmentId implements Comparable<SegmentId> {
     public boolean equals(Object object) {
         if (this == object) {
             return true;
-        } else if (object instanceof SegmentId) {
-            SegmentId that = (SegmentId) object;
-            return msb == that.msb && lsb == that.lsb;
+        } else if (object instanceof SegmentId otherId) {
+            return msb == otherId.msb && lsb == otherId.lsb;
         }
         return false;
     }

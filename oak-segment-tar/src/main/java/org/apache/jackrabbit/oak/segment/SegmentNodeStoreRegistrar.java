@@ -277,11 +277,6 @@ class SegmentNodeStoreRegistrar {
         }
         registerCloseable(store);
 
-        // OAK-12577: L1-to-L2 hit propagation is opt-in to avoid per-hit CPU contention.
-        registerCloseable(cfg.getWhiteboard().register(FeatureToggle.class,
-                new FeatureToggle(SegmentCache.FT_OAK_12214, SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED),
-                Collections.emptyMap()));
-
         // Apply the Segment-only policy to newly created caches.
         registerCloseable(cfg.getWhiteboard().register(FeatureToggle.class,
                 new FeatureToggle(SegmentCacheMaintenance.FT_OAK_12290, SegmentCacheMaintenance.ASYNC_ENABLED),

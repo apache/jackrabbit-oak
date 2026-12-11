@@ -23,35 +23,31 @@ import static org.apache.jackrabbit.oak.segment.SegmentCache.newSegmentCache;
 import static org.apache.jackrabbit.oak.segment.SegmentStore.EMPTY_STORE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 
+import org.apache.jackrabbit.oak.segment.spi.SegmentReadInterruptedException;
 import org.apache.jackrabbit.oak.cache.AbstractCacheStats;
-import org.apache.jackrabbit.oak.cache.api.Cache;
-import org.apache.jackrabbit.oak.cache.api.CacheBuilder;
 import org.apache.jackrabbit.oak.cache.api.EvictionCause;
 import org.apache.jackrabbit.oak.segment.spi.RepositoryNotReachableException;
 import org.junit.After;
-import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 
 /**
@@ -61,27 +57,15 @@ import org.junit.Test;
  */
 public class SegmentCacheTest {
 
-    private boolean incomingOak12214Toggle;
-
-    /** Preserves the incoming state without overriding the production default. */
-    @Before
-    public void saveOak12214Toggle() {
-        incomingOak12214Toggle = SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.get();
-    }
-
-    /** Restores the shared toggle so other tests retain their incoming configuration. */
-    @After
-    public void restoreOak12214Toggle() {
-        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(incomingOak12214Toggle);
-    }
-
     private final SegmentCache cache = newSegmentCache(DEFAULT_SEGMENT_CACHE_MB);
 
-    private final SegmentId id1 = new SegmentId(EMPTY_STORE, 0x0000000000000001L, 0xa000000000000001L, cache::recordHit);
+    private final List<Thread> workers = new ArrayList<>();
+
+    private final SegmentId id1 = new SegmentId(EMPTY_STORE, 0x0000000000000001L, 0xa000000000000001L);
     private final Segment segment1 = mock(Segment.class);
-    private final SegmentId id2 = new SegmentId(EMPTY_STORE, 0x0000000000000002L, 0xa000000000000002L, cache::recordHit);
+    private final SegmentId id2 = new SegmentId(EMPTY_STORE, 0x0000000000000002L, 0xa000000000000002L);
     private final Segment segment2 = mock(Segment.class);
-    private final SegmentId id3 = new SegmentId(EMPTY_STORE, 0x0000000000000003L, 0xa000000000000003L, cache::recordHit);
+    private final SegmentId id3 = new SegmentId(EMPTY_STORE, 0x0000000000000003L, 0xa000000000000003L);
     private final Segment segment3 = mock(Segment.class);
 
     {
@@ -93,6 +77,62 @@ public class SegmentCacheTest {
         when(segment3.estimateMemoryUsage()).thenReturn(DEFAULT_SEGMENT_CACHE_MB * 1024 * 1024);
     }
 
+    @Test
+    public void concurrentMissesShareOneLoad() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger loads = new AtomicInteger();
+        Callable<Segment> loader = () -> {
+            loads.incrementAndGet();
+            loading.countDown();
+            release.await();
+            return segment1;
+        };
+        try {
+            Worker<Segment> first = start(() -> cache.getSegment(id1, loader));
+            assertTrue(loading.await(10, TimeUnit.SECONDS));
+            Worker<Segment> second = start(() -> cache.getSegment(id1, loader));
+            awaitBlocked(second);
+
+            release.countDown();
+            assertSame(segment1, first.get());
+            assertSame(segment1, second.get());
+            assertEquals(1, loads.get());
+        } finally {
+            release.countDown();
+        }
+    }
+
+
+    @Test
+    public void waiterLoadsItselfWhenConcurrentLoadFails() throws Exception {
+        CountDownLatch loading = new CountDownLatch(1);
+        CountDownLatch fail = new CountDownLatch(1);
+        try {
+            Worker<Throwable> failing = start(failureOf(() -> cache.getSegment(id1, () -> {
+                loading.countDown();
+                fail.await();
+                throw new SegmentReadInterruptedException("loader interrupted", new InterruptedException());
+            })));
+            assertTrue(loading.await(10, TimeUnit.SECONDS));
+
+            AtomicInteger waiterLoads = new AtomicInteger();
+            Worker<Segment> waiter = start(() -> cache.getSegment(id1, () -> {
+                waiterLoads.incrementAndGet();
+                return segment1;
+            }));
+            awaitBlocked(waiter);
+
+            fail.countDown();
+            assertTrue(failing.get().getCause() instanceof SegmentReadInterruptedException);
+            assertSame(segment1, waiter.get());
+            assertEquals(1, waiterLoads.get());
+        } finally {
+            fail.countDown();
+        }
+    }
+
+
     @Test(expected = SegmentNotFoundException.class)
     public void snfeFromUncachedSegment() {
         id1.getSegment();
@@ -101,9 +141,6 @@ public class SegmentCacheTest {
     @Test
     public void putTest() throws ExecutionException {
         cache.putSegment(segment1);
-
-        // Segment should be memoised with its id
-        assertEquals(segment1, id1.getSegment());
 
         // Segment should be cached with the segmentId and thus not trigger a call
         // to the (empty) node store.
@@ -142,14 +179,9 @@ public class SegmentCacheTest {
     @Test
     public void invalidateTests() throws ExecutionException {
         cache.putSegment(segment1);
-        assertEquals(segment1, id1.getSegment());
         assertEquals(segment1, cache.getSegment(id1, () -> failToLoad(id1)));
 
-        // Clearing the cache should cause an eviction call back for id
         cache.clear();
-
-        // Check eviction cleared memoisation
-        awaitUnloaded(id1);
 
         // Check that segment1 was evicted and needs reloading through the node store
         AtomicBoolean cached = new AtomicBoolean(true);
@@ -160,16 +192,14 @@ public class SegmentCacheTest {
         assertFalse(cached.get());
 
         // Assert that segment1 was loaded again
-        assertEquals(segment1, id1.getSegment());
         assertEquals(segment1, cache.getSegment(id1, () -> failToLoad(id1)));
     }
 
     @Test
-    public void evictionDuringPut() throws ExecutionException {
+    public void evictionDuringPut() throws Exception {
         cache.putSegment(segment3);
-
-        // Check eviction cleared memoisation
-        awaitUnloaded(id3);
+        awaitEviction(cache.getCacheStats(), 1);
+        clearFastTier(cache);
 
         // Check that segment3 was evicted inside put because of its size and needs
         // reloading through the node store
@@ -182,11 +212,10 @@ public class SegmentCacheTest {
     }
 
     @Test
-    public void evictionDuringLoad() throws ExecutionException {
+    public void evictionDuringLoad() throws Exception {
         cache.getSegment(id3, () -> segment3);
-
-        // Check eviction cleared memoisation
-        awaitUnloaded(id3);
+        awaitEviction(cache.getCacheStats(), 1);
+        clearFastTier(cache);
 
         // Check that segment3 was evicted inside put because of its size and needs
         // reloading through the node store
@@ -199,29 +228,21 @@ public class SegmentCacheTest {
     }
 
     /**
-     * A stale removal notification for an evicted segment must not clobber a fresher reload of
-     * the same id that raced ahead of it (runs asynchronously, see {@link CacheBuilder}).
-     *
-     * <p>The notification is delivered directly via reflection instead of waiting for Caffeine's
-     * real async dispatch, keeping the test deterministic.
+     * The fast tier keeps serving a segment after the weighted tier evicted it, and a hit there
+     * does not touch the weighted tier.
      */
     @Test
-    public void staleRemovalNotificationDoesNotClobberFresherReload() throws ReflectiveOperationException {
-        cache.putSegment(segment1);
-        assertEquals(segment1, id1.getSegment());
-
-        Segment reloadedSegment1 = mock(Segment.class);
-        when(reloadedSegment1.getSegmentId()).thenReturn(id1);
-        when(reloadedSegment1.estimateMemoryUsage()).thenReturn(1);
-
-        // Reload lands before the stale removal notification for the original segment1 is delivered.
-        id1.loaded(reloadedSegment1);
-        invokeOnRemove(cache, id1, segment1, EvictionCause.SIZE);
-
-        assertEquals("a stale removal notification must not clobber a fresher reload of the same id",
-                reloadedSegment1, id1.getSegment());
+    public void fastTierIsIndependentOfWeightedTier() throws Exception {
+        cache.getSegment(id3, () -> segment3);
+        awaitEviction(cache.getCacheStats(), 1);
+        assertSame(segment3, cache.getSegment(id3, () -> failToLoad(id3)));
     }
 
+    /**
+     * Writes more segments than there are fast tier slots. The most recent ones are served by the
+     * fast tier; the oldest one, whose slot was reused, falls through to the weighted tier. Fast
+     * tier hits are not counted as requests, which tells the two apart.
+     */
     @Test
     public void onlyAutomaticRemovalsCountAsEvictions() throws ReflectiveOperationException {
         AbstractCacheStats stats = cache.getCacheStats();
@@ -243,155 +264,66 @@ public class SegmentCacheTest {
         onRemove.invoke(cache, key, value, cause);
     }
 
-    /** The default skips L2 lookups but counts L1 hits, and runtime opt-in remains reversible. */
     @Test
-    public void l1HitsOnlyTouchL2WhenPropagationEnabled() throws ReflectiveOperationException {
-        Cache<SegmentId, Segment> l2Cache = CacheBuilder.<SegmentId, Segment>newBuilder()
-                .maximumSize(1)
-                .recordStats()
-                .build();
-        Field cacheField = cache.getClass().getDeclaredField("cache");
-        cacheField.setAccessible(true);
-        cacheField.set(cache, l2Cache);
-        cache.putSegment(segment1);
+    public void fastTierSlotCollisionReplacesOlderSegment() throws Exception {
+        int slots = SegmentCache.fastSlotCount();
+        Segment[] segments = new Segment[4 * slots];
+        for (int i = 0; i < segments.length; i++) {
+            SegmentId id = new SegmentId(EMPTY_STORE, i, 0xa000000000000000L + i);
+            Segment segment = mock(Segment.class);
+            when(segment.getSegmentId()).thenReturn(id);
+            when(segment.estimateMemoryUsage()).thenReturn(1);
+            segments[i] = segment;
+            cache.putSegment(segment);
+        }
+        AbstractCacheStats stats = cache.getCacheStats();
 
-        assertSame(segment1, id1.getSegment());
-        assertEquals(1, cache.getCacheStats().getHitCount());
-        assertEquals(0, l2Cache.stats().requestCount());
+        for (int i = segments.length - slots; i < segments.length; i++) {
+            SegmentId id = segments[i].getSegmentId();
+            assertSame(segments[i], cache.getSegment(id, () -> failToLoad(id)));
+        }
+        assertEquals(0, stats.getRequestCount());
 
-        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(true);
-        assertSame(segment1, id1.getSegment());
-        assertEquals(2, cache.getCacheStats().getHitCount());
-        assertEquals(1, l2Cache.stats().hitCount());
-
-        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(false);
-        assertSame(segment1, id1.getSegment());
-        assertEquals(3, cache.getCacheStats().getHitCount());
-        assertEquals(1, l2Cache.stats().requestCount());
+        SegmentId oldest = segments[0].getSegmentId();
+        assertSame(segments[0], cache.getSegment(oldest, () -> failToLoad(oldest)));
+        assertEquals(1, stats.getRequestCount());
     }
 
-    /**
-     * Verifies that repeated L1 hits keep a hot segment in L2 under eviction pressure.
-     *
-     * <p><strong>Contract asserted:</strong> after filling a 1&nbsp;MB cache and many L1 hits on
-     * {@code hotId}, {@link SegmentCache#getSegment(SegmentId, Callable)} must still return the
-     * memoised segment without calling the loader (no {@link SegmentNotFoundException} on L1).
-     *
-     * <p><strong>Implementation note:</strong> Oak's default segment cache uses Caffeine; this
-     * workload relies on feeding L2 on each L1 hit so the hot entry is not chosen for eviction
-     * when a sixteenth entry is added. Caffeine's internal SLRU/TinyLFU details may change across
-     * versions; if this test becomes unstable, prefer tightening the scenario or asserting via
-     * {@link AbstractCacheStats} rather than internal queue names.
-     */
     @Test
-    public void recordAccessKeepsHotSegmentInL2UnderPressure() throws ExecutionException {
-        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(true);
-        // 1 MB cache; 15 × 64 KB = 983 KB fits, 16th entry forces an eviction.
-        SegmentCache smallCache = newSegmentCache(1);
-        SegmentId hotId = new SegmentId(EMPTY_STORE, 0xdeadL, 0xa000000000000001L, smallCache::recordHit);
-        Segment hotSeg = mock(Segment.class);
-        when(hotSeg.getSegmentId()).thenReturn(hotId);
-        when(hotSeg.estimateMemoryUsage()).thenReturn(64 * 1024);
-
-        // Load hotId first — it becomes the probationary LRU (oldest, eviction candidate).
-        smallCache.getSegment(hotId, () -> hotSeg);
-
-        // Fill the rest of the cache with 14 fillers (no re-accesses), all in probationary.
-        for (int i = 0; i < 14; i++) {
-            SegmentId filler = new SegmentId(EMPTY_STORE, i + 10L, 0xa000000000000010L + i);
-            Segment fillerSeg = mock(Segment.class);
-            when(fillerSeg.getSegmentId()).thenReturn(filler);
-            when(fillerSeg.estimateMemoryUsage()).thenReturn(64 * 1024);
-            smallCache.getSegment(filler, () -> fillerSeg);
-        }
-
-        long hitCountBeforeL1 = smallCache.getCacheStats().getHitCount();
-        // 20 L1 hits after the cache is full: each calls recordHit (and getIfPresent when toggle on).
-        for (int i = 0; i < 20; i++) {
-            assertEquals(hotSeg, hotId.getSegment());
-        }
-        assertEquals("each L1 hit should increment segment cache hit stats", 20,
-                smallCache.getCacheStats().getHitCount() - hitCountBeforeL1);
-
-        // Add a 16th entry to force eviction pressure; hotId must still be served from cache + L1.
-        SegmentId trigger = new SegmentId(EMPTY_STORE, 999L, 0xa000000000000999L);
-        Segment triggerSeg = mock(Segment.class);
-        when(triggerSeg.getSegmentId()).thenReturn(trigger);
-        when(triggerSeg.estimateMemoryUsage()).thenReturn(64 * 1024);
-        smallCache.getSegment(trigger, () -> triggerSeg);
-
-        // hotId must still be in L2 — loader must not be called.
-        assertEquals(hotSeg, smallCache.getSegment(hotId, () -> failToLoad(hotId)));
-        // L1 memoisation must also be intact.
-        assertEquals(hotSeg, hotId.getSegment());
-    }
-
-    /**
-     * With {@link SegmentCache#FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED} disabled, L1 hits do not touch L2, so repeated
-     * L1 reads do not refresh eviction policy for {@code hotId}. Under churn (each iteration loads a
-     * new 64&nbsp;KB segment while the cache stays at capacity), {@code hotId} is eventually evicted
-     * from L2 and must be reloaded via the loader.
-     *
-     * <p>The {@code finally} block restores the toggle so other tests are unaffected.
-     */
-    @Test
-    @Ignore
-    public void hotSegmentEvictedWithoutL2Notification() throws ExecutionException {
-        boolean incomingToggle = SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.getAndSet(false);
+    public void fastSlotCountMustBePositivePowerOfTwo() {
+        String property = SegmentCache.FAST_TIER_SLOTS_PROPERTY;
+        String previous = System.getProperty(property);
         try {
-            // 1 MB cache — same size as the positive test.
-            SegmentCache smallCache = newSegmentCache(1);
-            SegmentId hotId = new SegmentId(EMPTY_STORE, 0xdeadL, 0xa000000000000001L, smallCache::recordHit);
-            Segment hotSeg = mock(Segment.class);
-            when(hotSeg.getSegmentId()).thenReturn(hotId);
-            when(hotSeg.estimateMemoryUsage()).thenReturn(64 * 1024);
-
-            smallCache.getSegment(hotId, () -> hotSeg);
-
-            for (int i = 0; i < 14; i++) {
-                SegmentId filler = new SegmentId(EMPTY_STORE, i + 10L, 0xa000000000000010L + i);
-                Segment fillerSeg = mock(Segment.class);
-                when(fillerSeg.getSegmentId()).thenReturn(filler);
-                when(fillerSeg.estimateMemoryUsage()).thenReturn(64 * 1024);
-                smallCache.getSegment(filler, () -> fillerSeg);
+            System.setProperty(property, "64");
+            assertEquals(64, SegmentCache.fastSlotCount());
+            for (String invalid : new String[] {"0", "-128", "100"}) {
+                System.setProperty(property, invalid);
+                assertEquals(SegmentCache.DEFAULT_FAST_TIER_SLOTS, SegmentCache.fastSlotCount());
             }
-
-            for (int i = 0; i < 20; i++) {
-                assertEquals(hotSeg, hotId.getSegment());
-            }
-
-            // hotId's L2 admission frequency is frozen at 1 (its initial load is the only L2 touch it
-            // ever gets, since L1 hits don't propagate here). Caffeine's W-TinyLFU only evicts hotId
-            // in favour of a new candidate once the candidate's frequency exceeds hotId's (see
-            // BoundedLocalCache#admit) - a same-frequency candidate loses ties and is discarded
-            // instead, which is exactly what a single-touch probe is. Relying on the adaptive
-            // hill-climbing to widen the window eventually is what made this flaky: it can need far
-            // more churn than fits in the timeout under a loaded CI host. Touch each probe twice via
-            // the L2 API directly (bypassing L1 memoisation) so its frequency reliably beats hotId's,
-            // guaranteeing admission/eviction deterministically instead of statistically.
-            AtomicBoolean reloaded = new AtomicBoolean(false);
-            AtomicInteger round = new AtomicInteger(0);
-            await(() -> {
-                int i = round.getAndIncrement();
-                SegmentId probe = new SegmentId(EMPTY_STORE, 4000L + i, 0xa0000000000e0000L + i);
-                Segment probeSeg = mock(Segment.class);
-                when(probeSeg.getSegmentId()).thenReturn(probe);
-                when(probeSeg.estimateMemoryUsage()).thenReturn(64 * 1024);
-                try {
-                    smallCache.getSegment(probe, () -> probeSeg);
-                    smallCache.getSegment(probe, () -> probeSeg);
-                    smallCache.getSegment(hotId, () -> {
-                        reloaded.set(true);
-                        return hotSeg;
-                    });
-                } catch (ExecutionException e) {
-                    throw new AssertionError(e);
-                }
-                return reloaded.get();
-            }, "hotId should have been evicted from L2 when notification is disabled");
         } finally {
-            SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(incomingToggle);
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
         }
+    }
+
+    @Test
+    public void unflushedSegmentIsReadableThroughItsId() {
+        SegmentId id = new SegmentId(EMPTY_STORE, 7, 0xa000000000000007L);
+        id.writing(segment1);
+        assertSame(segment1, id.getSegment());
+        id.flushed();
+        try {
+            id.getSegment();
+            fail("flushed segment must be read from the store");
+        } catch (SegmentNotFoundException expected) {
+        }
+    }
+
+    private static void clearFastTier(SegmentCache cache) {
+        cache.clearFastTier();
     }
 
     @Test
@@ -417,8 +349,11 @@ public class SegmentCacheTest {
         assertEquals(1, stats.getRequestCount());
         assertEquals(0, stats.getEvictionCount());
 
-        // cache hit
-        assertEquals(segment1, id1.getSegment());
+        // fast tier hits are not counted
+        assertEquals(segment1, cache.getSegment(id1, () -> failToLoad(id1)));
+        assertEquals(0, stats.getHitCount());
+        clearFastTier(cache);
+        assertEquals(segment1, cache.getSegment(id1, () -> failToLoad(id1)));
         assertEquals(1, stats.getElementCount());
         assertEquals(1, stats.getLoadCount());
         assertEquals(33, stats.estimateCurrentWeight());
@@ -480,12 +415,6 @@ public class SegmentCacheTest {
         assertEquals(1, stats.getRequestCount());
         assertEquals(0, stats.getEvictionCount());
 
-        // No cache hit
-        try {
-            id1.getSegment();
-            fail(id1 + " should not be in the cache");
-        } catch (SegmentNotFoundException expected) {}
-
         cache.clear();
         assertEquals(0, stats.getElementCount());
         assertEquals(1, stats.getLoadCount());
@@ -505,55 +434,46 @@ public class SegmentCacheTest {
         assertEquals(0, stats.getEvictionCount());
     }
 
-    /**
-     * Preserves concurrent hit counts for both cache implementations and after stats reset.
-     */
-    @Test
-    public void concurrentHitCountsAreNotLost() throws Exception {
-        cache.putSegment(segment1);
-        SegmentCache emptyCache = newSegmentCache(0);
-        int hitsPerWorker = 100_000;
-        ExecutorService workers = Executors.newFixedThreadPool(4);
-        try (AutoCloseable cleanup = () -> {
-            workers.shutdownNow();
-            assertTrue("Hit-count workers did not terminate", workers.awaitTermination(10, TimeUnit.SECONDS));
-        }) {
-            List<Future<Void>> results = new ArrayList<>();
-            for (int worker = 0; worker < 4; worker++) {
-                results.add(workers.submit(() -> {
-                    for (int hit = 0; hit < hitsPerWorker && !Thread.currentThread().isInterrupted(); hit++) {
-                        id1.getSegment();
-                        emptyCache.recordHit(id1);
-                    }
-                    return null;
-                }));
-            }
-            for (Future<Void> result : results) {
-                result.get(30, TimeUnit.SECONDS);
-            }
-            assertEquals(4L * hitsPerWorker, cache.getCacheStats().getHitCount());
-            assertEquals(4L * hitsPerWorker, emptyCache.getCacheStats().getHitCount());
-            cache.getCacheStats().resetStats();
-            emptyCache.getCacheStats().resetStats();
-            assertEquals(0, cache.getCacheStats().getHitCount());
-            assertEquals(0, emptyCache.getCacheStats().getHitCount());
-            id1.getSegment();
-            emptyCache.recordHit(id1);
-            assertEquals(1, cache.getCacheStats().getHitCount());
-            assertEquals(1, emptyCache.getCacheStats().getHitCount());
+    private record Worker<T>(Thread thread, FutureTask<T> task) {
+        T get() throws Exception {
+            return task.get(10, TimeUnit.SECONDS);
         }
     }
 
-    /** Waits until {@code id} is no longer memoised in L1 (eviction runs asynchronously). */
-    private static void awaitUnloaded(SegmentId id) {
-        await(() -> {
+    private <T> Worker<T> start(Callable<T> callable) {
+        FutureTask<T> task = new FutureTask<>(callable);
+        Thread thread = new Thread(task, "segment-cache-test-worker");
+        thread.setDaemon(true);
+        workers.add(thread);
+        thread.start();
+        return new Worker<>(thread, task);
+    }
+
+    @After
+    public void joinWorkers() throws InterruptedException {
+        for (Thread worker : workers) {
+            worker.interrupt();
+            worker.join(TimeUnit.SECONDS.toMillis(10));
+        }
+    }
+
+    private static Callable<Throwable> failureOf(Callable<?> callable) {
+        return () -> {
             try {
-                id.getSegment();
-                return false;
-            } catch (SegmentNotFoundException e) {
-                return true;
+                callable.call();
+                return null;
+            } catch (Throwable t) {
+                return t;
             }
-        }, id + " should have been unloaded");
+        };
+    }
+
+    /** Waits until the worker is blocked, e.g. waiting for another thread's load. */
+    private static void awaitBlocked(Worker<?> worker) {
+        await(() -> {
+            Thread.State state = worker.thread().getState();
+            return state == Thread.State.WAITING || state == Thread.State.BLOCKED;
+        }, "worker did not block");
     }
 
     /**

@@ -172,7 +172,7 @@ public class Segment {
         this.version = SegmentVersion.fromByte(buffer[3]);
         this.recordNumbers = recordNumbers;
         this.segmentReferences = segmentReferences;
-        id.loaded(this);
+        id.writing(this);
     }
 
     public Segment(@NotNull SegmentIdProvider idProvider,

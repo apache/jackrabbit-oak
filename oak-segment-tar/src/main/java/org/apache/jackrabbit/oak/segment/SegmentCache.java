@@ -22,11 +22,9 @@ package org.apache.jackrabbit.oak.segment;
 import static java.util.Objects.requireNonNull;
 import static org.apache.jackrabbit.oak.segment.CacheWeights.segmentWeight;
 
+import java.util.Arrays;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
@@ -35,27 +33,39 @@ import org.apache.jackrabbit.oak.cache.api.Cache;
 import org.apache.jackrabbit.oak.cache.api.CacheBuilder;
 import org.apache.jackrabbit.oak.cache.api.CacheStatsSnapshot;
 import org.apache.jackrabbit.oak.cache.api.EvictionCause;
+import org.apache.jackrabbit.oak.commons.properties.SystemPropertySupplier;
 import org.apache.jackrabbit.oak.segment.CacheWeights.SegmentCacheWeigher;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 
 /**
  * A cache for {@link SegmentId#isDataSegmentId() data} {@link Segment}
  * instances by their {@link SegmentId}. This cache ignores {@link
  * SegmentId#isBulkSegmentId() bulk} segments.
  * <p>
- * Conceptually this cache serves as a 2nd level cache for segments. The 1st
- * level cache is implemented by memoising the segment in its id (see {@code
- * SegmentId#segment}. Every time an segment is evicted from this cache the
- * memoised segment is discarded (see {@code SegmentId#onAccess}). On an L1 hit,
- * {@link #recordHit(SegmentId)} records L1 hits in {@link #getCacheStats()} and, when enabled,
- * touches L2 so eviction policies see the access.
+ * The cache has two independent tiers: a small lock-free, direct-mapped array of
+ * recently used segments, backed by a weighted cache that decides eviction.
+ * Hits on the first tier do not touch the second. The first tier is only emptied by {@link #clear()}.
+ * <p>
+ * Memory footprint of the weighted tier is bounded by {@code cacheSizeMB}. Fast tier slots can keep
+ * additional {@code Segment} objects alive after the weighted tier evicted them. At most, this can
+ * result in an additional overhead of {@code slots * MAX_SEGMENT_SIZE}, but significantly less in
+ * the common case.
  */
 public abstract class SegmentCache {
 
     /**
-     * Default maximum weight of this cache in MB
+     * Default maximum weight of this cache in MB.
      */
     public static final int DEFAULT_SEGMENT_CACHE_MB = 256;
+
+    /**
+     * Default number of fast tier slots.
+     */
+    static final int DEFAULT_FAST_TIER_SLOTS = 256;
+
+    public static final String FAST_TIER_SLOTS_PROPERTY = "oak.segment.cache.fastSlots";
 
     private static final String NAME = "Segment Cache";
 
@@ -75,7 +85,7 @@ public abstract class SegmentCache {
     }
 
     /**
-     * Retrieve an segment from the cache or load it and cache it if not yet in
+     * Retrieve a segment from the cache or load it and cache it if not yet in
      * the cache.
      *
      * @param id     the id of the segment
@@ -84,8 +94,35 @@ public abstract class SegmentCache {
      * @throws ExecutionException when {@code loader} failed to load an segment
      */
     @NotNull
-    public abstract Segment getSegment(@NotNull SegmentId id, @NotNull Callable<Segment> loader)
+    public Segment getSegment(@NotNull SegmentId id, @NotNull Callable<Segment> loader)
+    throws ExecutionException {
+        return getSegment(id, k -> loader.call());
+    }
+
+    /**
+     * Like {@link #getSegment(SegmentId, Callable)}, but callers can provide a reusable loader.
+     */
+    @NotNull
+    public abstract Segment getSegment(@NotNull SegmentId id, @NotNull Loader loader)
     throws ExecutionException;
+
+    /**
+     * Loads the segment with the given id.
+     */
+    @FunctionalInterface
+    public interface Loader {
+        @NotNull
+        Segment load(@NotNull SegmentId id) throws Exception;
+    }
+
+    @TestOnly
+    void clearFastTier() {}
+
+    /**
+     * Returns the segment if it is in either tier, without loading it.
+     */
+    @Nullable
+    public abstract Segment getSegmentIfPresent(@NotNull SegmentId id);
 
     /**
      * Put a segment into the cache. This method does nothing for {@link
@@ -107,41 +144,28 @@ public abstract class SegmentCache {
     public abstract AbstractCacheStats getCacheStats();
 
     /**
-     * Called on L1 memoised access ({@link SegmentId#getSegment()}): increments {@link #getCacheStats()}
-     * hit counts and, for data segments with {@link #FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED} {@code true}, touches L2
-     * (e.g. {@code getIfPresent}) so eviction policy matches real reads. Name is historical
-     * ({@code hit} = stats); the L2 side is access notification, not only accounting.
-     * <p>
-     * When the toggle is {@code true} and {@code id} is a data segment, this performs one extra map
-     * lookup on the hottest read path whenever the segment is still in L2.
-     *
-     * @param id the segment id that was served from L1
+     * Number of fast tier slots: {@link #DEFAULT_FAST_TIER_SLOTS} unless overridden with the
+     * {@link #FAST_TIER_SLOTS_PROPERTY} system property, which must be a positive power of two;
+     * invalid values fall back to the default.
      */
-    public abstract void recordHit(@NotNull SegmentId id);
-
-    /**
-     * Feature toggle name for {@link #FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED}: propagate L1 memoisation hits to the
-     * segment L2 cache so frequency/recency used for eviction stay aligned with actual access.
-     * Enable at runtime via the OSGi Whiteboard to include L1 hits in L2 eviction decisions.
-     */
-    public static final String FT_OAK_12214 = "FT_OAK-12214";
-
-    /**
-     * Whether L1 memoised hits are propagated to L2 so W-TinyLFU / LRU state matches actual access.
-     * Defaults to {@code false} to avoid per-hit L2 lookup CPU contention (OAK-12577).
-     * Enable via the OSGi Whiteboard
-     * {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
-     * registered under {@link #FT_OAK_12214}.
-     */
-    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED = new AtomicBoolean(false);
+    static int fastSlotCount() {
+        return SystemPropertySupplier.create(FAST_TIER_SLOTS_PROPERTY, DEFAULT_FAST_TIER_SLOTS)
+            .validateWith(slots -> slots > 0 && Integer.bitCount(slots) == 1)
+            .get();
+    }
 
     private static class NonEmptyCache extends SegmentCache {
 
         /**
-         * Cache of recently accessed segments
+         * Simple array-based, lock-free fast cache.
+         */
+        private final Segment[] fastCache;
+
+        /**
+         * Weighted cache tier with access-based eviction policy.
          */
         @NotNull
-        private final Cache<SegmentId, Segment> cache;
+        private final Cache<SegmentId, Segment> weightedCache;
 
         /**
          * Statistics of this cache. Do to the special access patter (see class
@@ -157,66 +181,112 @@ public abstract class SegmentCache {
          */
         private NonEmptyCache(long cacheSizeMB) {
             long maximumWeight = cacheSizeMB * 1024 * 1024;
-            this.cache = CacheBuilder.<SegmentId, Segment>newBuilder()
+            this.weightedCache = CacheBuilder.<SegmentId, Segment>newBuilder()
                     .asyncMaintenance(SegmentCacheMaintenance.isAsyncEnabled())
                     .maximumWeight(maximumWeight)
                     .weigher(new SegmentCacheWeigher())
                     .evictionListener(this::onRemove)
                     .build();
-            this.stats = new Stats(NAME, maximumWeight, cache::estimatedSize);
+            this.fastCache = new Segment[fastSlotCount()];
+            this.stats = new Stats(NAME, maximumWeight, weightedCache::estimatedSize);
+        }
+
+        @Override
+        void clearFastTier() {
+            Arrays.fill(fastCache, null);
+        }
+
+        private int slot(@NotNull SegmentId id) {
+            return id.hashCode() & (fastCache.length - 1);
         }
 
         /**
-         * Removal handler called whenever an item is evicted from the cache. May run asynchronously,
-         * so it uses {@link SegmentId#compareAndUnload(Segment)} to avoid
-         * clobbering a fresher, concurrently loaded segment.
+         * Removal handler called whenever an item is evicted from the weighted cache.
          */
         private void onRemove(@NotNull SegmentId key, Segment value, @NotNull EvictionCause cause) {
             boolean wasEvicted = (cause != EvictionCause.REPLACED && cause != EvictionCause.EXPLICIT);
             if (wasEvicted) {
-                stats.evictionCount.incrementAndGet();
+                stats.evictionCount.increment();
             }
             if (value != null) {
-                stats.currentWeight.addAndGet(-segmentWeight(value));
-                key.compareAndUnload(value);
+                stats.currentWeight.add(-segmentWeight(value));
             }
         }
 
         @Override
         @NotNull
-        public Segment getSegment(@NotNull SegmentId id, @NotNull Callable<Segment> loader) throws ExecutionException {
-            if (id.isDataSegmentId()) {
+        public Segment getSegment(@NotNull SegmentId id, @NotNull Loader loader) throws ExecutionException {
+            if (!id.isDataSegmentId()) {
                 try {
-                    return cache.get(id, k -> {
-                        try {
-                            long t0 = System.nanoTime();
-                            Segment segment = loader.call();
-                            stats.loadSuccessCount.incrementAndGet();
-                            stats.loadTime.addAndGet(System.nanoTime() - t0);
-                            stats.missCount.incrementAndGet();
-                            stats.currentWeight.addAndGet(segmentWeight(segment));
-                            id.loaded(segment);
-                            return segment;
-                        } catch (Exception e) {
-                            stats.loadExceptionCount.incrementAndGet();
-                            // Preserve the former Guava cache exception shape. Letting Caffeine
-                            // expose runtime loader failures directly broke FileStore RNE handling.
-                            throw new SegmentCacheLoaderException(e);
-                        }
-                    });
-                } catch (RuntimeException e) {
-                    Throwable cause = e.getCause();
-                    if (cause instanceof Exception && !(cause instanceof RuntimeException)) {
-                        throw new ExecutionException(cause);
-                    }
-                    throw e;
-                }
-            } else {
-                try {
-                    return loader.call();
+                    return loader.load(id);
                 } catch (Exception e) {
                     throw new ExecutionException(e);
                 }
+            }
+
+            Segment cached = fastCache[slot(id)];
+            if (cached != null && cached.getSegmentId() == id) {
+                return cached;
+            }
+
+            // check getIfPresent first to avoid loader mapping function allocation when possible
+            Segment segment = weightedCache.getIfPresent(id);
+            if (segment != null) {
+                stats.hitCount.increment();
+                fastCache[slot(id)] = segment;
+                return segment;
+            }
+
+            try {
+                segment = requireNonNull(weightedCache.get(id, k -> {
+                    try {
+                        Segment loaded = loadSegment(id, loader);
+                        stats.currentWeight.add(segmentWeight(loaded));
+                        return loaded;
+                    } catch (ExecutionException e) {
+                        throw new CheckedLoadFailure(e);
+                    }
+                }));
+            } catch (CheckedLoadFailure e) {
+                throw e.failure;
+            }
+            fastCache[slot(id)] = segment;
+            return segment;
+        }
+
+        @Override
+        @Nullable
+        public Segment getSegmentIfPresent(@NotNull SegmentId id) {
+            if (!id.isDataSegmentId()) {
+                return null;
+            }
+            Segment cached = fastCache[slot(id)];
+            if (cached != null && cached.getSegmentId() == id) {
+                return cached;
+            }
+            Segment segment = weightedCache.getIfPresent(id);
+            if (segment != null) {
+                stats.hitCount.increment();
+                fastCache[slot(id)] = segment;
+            }
+            return segment;
+        }
+
+        private @NotNull Segment loadSegment(@NotNull SegmentId id, @NotNull Loader loader) throws ExecutionException {
+            try {
+                long t0 = System.nanoTime();
+                Segment segment = loader.load(id);
+                stats.loadTime.add(System.nanoTime() - t0);
+                stats.loadSuccessCount.increment();
+                stats.missCount.increment();
+                return segment;
+            } catch (RuntimeException e) {
+                stats.loadExceptionCount.increment();
+                // Preserve the former Guava cache exception shape (FileStore RNE handling relies on it).
+                throw new SegmentCacheLoaderException(e);
+            } catch (Exception e) {
+                stats.loadExceptionCount.increment();
+                throw new ExecutionException(e);
             }
         }
 
@@ -226,23 +296,23 @@ public abstract class SegmentCache {
 
             if (id.isDataSegmentId()) {
                 // Putting the segment into the cache can cause it to be evicted
-                // right away again. Therefore we need to call loaded and update
-                // the current weight *before* putting the segment into the cache.
-                // This ensures that the eviction call back is always called
-                // *after* a call to loaded and that the current weight is only
-                // decremented *after* it was incremented.
-                id.loaded(segment);
-                stats.currentWeight.addAndGet(segmentWeight(segment));
-                cache.put(id, segment);
+                // right away again. Therefore, we need to update the current
+                // weight *before* putting the segment into the cache.
+                // This ensures that the current weight is only decremented
+                // by the eviction callback *after* it was incremented.
+                stats.currentWeight.add(segmentWeight(segment));
+                weightedCache.put(id, segment);
+                fastCache[slot(id)] = segment;
             }
         }
 
         @Override
         public void clear() {
-            cache.invalidateAll();
+            Arrays.fill(fastCache, null);
+            weightedCache.invalidateAll();
             // Best-effort: cleanUp() doesn't wait for async removal callbacks, so some segments may
             // stay reachable briefly, limiting what the following System.gc() hint reclaims.
-            cache.cleanUp();
+            weightedCache.cleanUp();
         }
 
         @Override
@@ -251,12 +321,15 @@ public abstract class SegmentCache {
             return stats;
         }
 
-        @Override
-        public void recordHit(@NotNull SegmentId id) {
-            stats.hitCount.increment();
-            if (id.isDataSegmentId() && FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.get()) {
-                cache.getIfPresent(id);
-            }
+    }
+
+    /** Carries a checked loader failure out of Caffeine's mapping function. */
+    private static final class CheckedLoadFailure extends RuntimeException {
+        private final ExecutionException failure;
+
+        private CheckedLoadFailure(ExecutionException failure) {
+            super(failure);
+            this.failure = failure;
         }
     }
 
@@ -275,26 +348,30 @@ public abstract class SegmentCache {
 
         @NotNull
         @Override
-        public Segment getSegment(@NotNull SegmentId id, @NotNull Callable<Segment> loader)
+        public Segment getSegment(@NotNull SegmentId id, @NotNull Loader loader)
         throws ExecutionException {
             long t0 = System.nanoTime();
             try {
-                stats.missCount.incrementAndGet();
-                Segment segment = loader.call();
-                stats.loadSuccessCount.incrementAndGet();
+                stats.missCount.increment();
+                Segment segment = loader.load(id);
+                stats.loadSuccessCount.increment();
                 return segment;
             } catch (Exception e) {
-                stats.loadExceptionCount.incrementAndGet();
+                stats.loadExceptionCount.increment();
                 throw new ExecutionException(e);
             } finally {
-                stats.loadTime.addAndGet(System.nanoTime() - t0);
+                stats.loadTime.add(System.nanoTime() - t0);
             }
         }
 
         @Override
-        public void putSegment(@NotNull Segment segment) {
-            segment.getSegmentId().unloaded();
+        @Nullable
+        public Segment getSegmentIfPresent(@NotNull SegmentId id) {
+            return null;
         }
+
+        @Override
+        public void putSegment(@NotNull Segment segment) {}
 
         @Override
         public void clear() {}
@@ -305,16 +382,10 @@ public abstract class SegmentCache {
             return stats;
         }
 
-        @Override
-        public void recordHit(@NotNull SegmentId id) {
-            stats.hitCount.increment();
-        }
     }
 
     /**
-     * We cannot rely on the statistics of the underlying Guava cache as all
-     * cache hits are taken by {@link SegmentId#getSegment()} and thus never
-     * seen by the cache.
+     * Statistics of this cache. Fast tier hits are not counted.
      */
     private static class Stats extends AbstractCacheStats {
         private final long maximumWeight;
@@ -323,25 +394,25 @@ public abstract class SegmentCache {
         private final Supplier<Long> elementCount;
 
         @NotNull
-        final AtomicLong currentWeight = new AtomicLong();
+        final LongAdder currentWeight = new LongAdder();
 
         @NotNull
-        final AtomicLong loadSuccessCount = new AtomicLong();
+        final LongAdder loadSuccessCount = new LongAdder();
 
         @NotNull
-        final AtomicInteger loadExceptionCount = new AtomicInteger();
+        final LongAdder loadExceptionCount = new LongAdder();
 
         @NotNull
-        final AtomicLong loadTime = new AtomicLong();
+        final LongAdder loadTime = new LongAdder();
 
         @NotNull
-        final AtomicLong evictionCount = new AtomicLong();
+        final LongAdder evictionCount = new LongAdder();
 
         @NotNull
         final LongAdder hitCount = new LongAdder();
 
         @NotNull
-        final AtomicLong missCount = new AtomicLong();
+        final LongAdder missCount = new LongAdder();
 
         protected Stats(@NotNull String name, long maximumWeight, @NotNull Supplier<Long> elementCount) {
             super(name);
@@ -352,12 +423,12 @@ public abstract class SegmentCache {
         @Override
         protected CacheStatsSnapshot getCurrentStats() {
             return new CacheStatsSnapshot(
-                    hitCount.sum(),
-                    missCount.get(),
-                    loadSuccessCount.get(),
-                    loadExceptionCount.get(),
-                    loadTime.get(),
-                    evictionCount.get()
+                    hitCount.longValue(),
+                    missCount.longValue(),
+                    loadSuccessCount.longValue(),
+                    loadExceptionCount.longValue(),
+                    loadTime.longValue(),
+                    evictionCount.longValue()
             );
         }
 
@@ -373,7 +444,7 @@ public abstract class SegmentCache {
 
         @Override
         public long estimateCurrentWeight() {
-            return currentWeight.get();
+            return currentWeight.longValue();
         }
     }
 }
