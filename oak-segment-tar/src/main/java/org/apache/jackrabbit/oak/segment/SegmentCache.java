@@ -122,15 +122,16 @@ public abstract class SegmentCache {
     /**
      * Feature toggle name for {@link #FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED}: propagate L1 memoisation hits to the
      * segment L2 cache so frequency/recency used for eviction stay aligned with actual access.
-     * Disable at runtime via the OSGi Whiteboard when diagnosing behavior.
+     * Enable at runtime via the OSGi Whiteboard to include L1 hits in L2 eviction decisions.
      */
     public static final String FT_OAK_12214 = "FT_OAK-12214";
 
     /**
      * Whether L1 memoised hits are propagated to L2 so W-TinyLFU / LRU state matches actual access.
-     * Defaults to {@code true} as a <strong>bug-fix</strong> toggle (L2 was blind to L1); flip via
-     * the OSGi Whiteboard {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
-     * registered under {@link #FT_OAK_12214} for diagnosis or A/B runs.
+     * Defaults to {@code false} to avoid per-hit L2 lookup CPU contention (OAK-12577).
+     * Enable via the OSGi Whiteboard
+     * {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
+     * registered under {@link #FT_OAK_12214}.
      */
     public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED = new AtomicBoolean(false);
 
