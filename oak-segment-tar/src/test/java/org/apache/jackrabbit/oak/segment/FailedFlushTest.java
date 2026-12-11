@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import org.apache.jackrabbit.oak.plugins.blob.BlobStoreBlob;
 import org.apache.jackrabbit.oak.segment.file.FileStore;
 import org.apache.jackrabbit.oak.segment.file.FileStoreBuilder;
+import org.apache.jackrabbit.oak.segment.file.ReadOnlyFileStore;
 import org.apache.jackrabbit.oak.segment.file.tar.SegmentTarManager;
 import org.apache.jackrabbit.oak.segment.file.tar.SegmentTarWriter;
 import org.apache.jackrabbit.oak.segment.file.tar.TarPersistence;
@@ -38,6 +39,7 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -193,6 +195,19 @@ public class FailedFlushTest {
         RecordId recovered = consumer.writeBlob(blob);
         consumer.flush();
         assertEquals(blobId, store.getReader().readBlob(recovered).getBlobId());
+
+        store.flush();
+        // Copy the active archive before close writes its index and binary references.
+        File snapshot = folder.newFolder("unfinished-store");
+        File source = new File(folder.getRoot(), "segment-store");
+        for (String name : new String[] {"data00000a.tar", "journal.log", "manifest"}) {
+            Files.copy(new File(source, name).toPath(), new File(snapshot, name).toPath());
+        }
+        try (ReadOnlyFileStore reopened = FileStoreBuilder.fileStoreBuilder(snapshot).buildReadOnly()) {
+            Set<String> references = new HashSet<>();
+            reopened.collectBlobReferences(references::add);
+            assertEquals(Set.of(blobId), references);
+        }
     }
 
     private FileStore createFileStore() throws Exception {

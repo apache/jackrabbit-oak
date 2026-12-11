@@ -110,7 +110,8 @@ final class PendingSegmentTracker {
         writes.staging = new Staging(writes, generation, abandoned);
         live.add(writes.staging);
         pending.put(id, writes.staging);
-        recent.set(writes.staging);
+        // Staging holds cache entries that can retain the store and this ThreadLocal's key.
+        recent.set(new WeakReference<>(writes));
         return writes;
     }
 
