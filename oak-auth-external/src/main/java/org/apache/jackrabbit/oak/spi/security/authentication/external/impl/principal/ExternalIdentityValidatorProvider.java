@@ -86,9 +86,12 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
         }
 
         private void checkPassword(@NotNull String name) throws CommitFailedException {
-            boolean passwordOnExternalUser = REP_PASSWORD.equals(name) && parent.hasProperty(REP_EXTERNAL_ID);
-            boolean externalIdOnUserWithPassword = REP_EXTERNAL_ID.equals(name) && parent.hasProperty(REP_PASSWORD);
-            if (passwordOnExternalUser || externalIdOnUserWithPassword) {
+            String counterpart = switch (name) {
+                case REP_PASSWORD -> REP_EXTERNAL_ID;
+                case REP_EXTERNAL_ID -> REP_PASSWORD;
+                default -> null;
+            };
+            if (counterpart != null && parent.hasProperty(counterpart)) {
                 throw new CommitFailedException(CommitFailedException.CONSTRAINT, 78, ERROR_MSGS.get(78));
             }
         }
