@@ -30,6 +30,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
 
+import static org.apache.jackrabbit.oak.spi.security.user.UserConstants.REP_PASSWORD;
+
 /**
  * {@code ValidatorProvider} used to assure that the system maintained properties
  * associated with external identities are only written by system sessions and
@@ -45,7 +47,8 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
             72, "Property 'rep:externalPrincipalNames' requires 'rep:externalId' to be present on the Node.",
             73, "Property 'rep:externalId' cannot be removed as long as 'rep:externalPrincipalNames' is present.",
             74, "Attempt to add, modify or remove the system maintained property 'rep:externalId'.",
-            75, "Property 'rep:externalId' may only have a single value of type STRING.");
+            75, "Property 'rep:externalId' may only have a single value of type STRING.",
+            78, "Attempt to set a local password on an external user.");
 
     private final boolean isSystem;
     private final boolean protectedExternalIds;
@@ -53,7 +56,6 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
     ExternalIdentityValidatorProvider(boolean isSystem, boolean protectExternalIds) {
         this.isSystem = isSystem;
         this.protectedExternalIds = protectExternalIds;
-
     }
 
     @Override
@@ -73,12 +75,25 @@ class ExternalIdentityValidatorProvider extends ValidatorProvider implements Ext
 
         @Override
         public void propertyAdded(PropertyState after) throws CommitFailedException {
+            checkPassword(after.getName());
             checkAddModifyProperties(parent, after.getName(), after, modifiedParent);
         }
 
         @Override
         public void propertyChanged(PropertyState before, PropertyState after) throws CommitFailedException {
+            checkPassword(after.getName());
             checkAddModifyProperties(parent, before.getName(), after, modifiedParent);
+        }
+
+        private void checkPassword(@NotNull String name) throws CommitFailedException {
+            String counterpart = switch (name) {
+                case REP_PASSWORD -> REP_EXTERNAL_ID;
+                case REP_EXTERNAL_ID -> REP_PASSWORD;
+                default -> null;
+            };
+            if (counterpart != null && parent.hasProperty(counterpart)) {
+                throw new CommitFailedException(CommitFailedException.CONSTRAINT, 78, ERROR_MSGS.get(78));
+            }
         }
 
         private void checkAddModifyProperties(@NotNull NodeState parent, @NotNull String name, @NotNull PropertyState propertyState, boolean isModify) throws CommitFailedException {

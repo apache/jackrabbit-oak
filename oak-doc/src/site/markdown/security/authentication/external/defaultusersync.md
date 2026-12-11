@@ -266,6 +266,16 @@ The `ExternalPrincipalConfiguration` defines the following configuration options
 | System Principal Names       | `systemPrincipalNames`        | Names of additional 'SystemUserPrincipal' instances that are excluded from the protection check (since Oak 1.44.0) | `true`,`false` |
 | | | |
 
+External users cannot be created with a local `rep:password`. Adding or changing
+`rep:password` on an external user, or adding or changing `rep:externalId` on a user
+with a local password, is rejected. This constraint also applies to system sessions
+and is independent of the configuration options above.
+
+The validation does not reject unrelated updates to existing external users that already
+have a local password. Instead, a local `rep:password` and `rep:pwd` node left on an
+external user are removed when that user is added or modified in a later commit. Users that
+are not modified, and content written directly to the node store, are not cleaned up.
+
 <!-- references -->
 [SyncContext]: /oak/docs/apidocs/org/apache/jackrabbit/oak/spi/security/authentication/external/SyncContext.html
 [DefaultSyncContext]: /oak/docs/apidocs/org/apache/jackrabbit/oak/spi/security/authentication/external/basic/DefaultSyncContext.html
