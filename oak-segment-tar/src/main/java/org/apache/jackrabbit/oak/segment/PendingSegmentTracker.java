@@ -42,6 +42,7 @@ final class PendingSegmentTracker {
     private static final int STAGING_PERCENT = 25;
     private static final int MIN_STAGED = 8;
     private static final int MAX_STAGED = 4096;
+
     // Estimated heap weight staged across all buffers, per record type.
     private static final long MAX_STAGED_WEIGHT = 4L << 20; // 4 MiB
 
@@ -76,6 +77,7 @@ final class PendingSegmentTracker {
      */
     private static final class Staging extends WeakReference<SegmentWrites> {
         private final int generation;
+
         // Mutations hold the tracker monitor; pending lookups need not take it.
         private final Map<Key, Entry<?>> entries = new ConcurrentHashMap<>();
         private boolean released;
@@ -90,16 +92,21 @@ final class PendingSegmentTracker {
     private final Map<SegmentId, Staging> pending = new WeakHashMap<>();
     private final Set<Staging> live = new HashSet<>();
     private final ReferenceQueue<SegmentWrites> abandoned = new ReferenceQueue<>();
+
     // Buffers staging each key, so that the first accepted write wins and later ones stay isolated.
     // Lists are immutable, so they can be iterated while entries are unstaged.
     private final Map<Key, List<Staging>> stagers = new HashMap<>();
+
     private final int[] stagedCount = new int[Kind.values().length];
     private final long[] stagedWeight = new long[Kind.values().length];
+
     // One identity token per use of a generation number: a retry after eviction gets a new
     // token, so wrappers of the evicted attempt stay invalid. Removed under this monitor.
     private final Map<Integer, Object> tokens = new ConcurrentHashMap<>();
+
     // Generations being purged: wrappers created meanwhile could capture stale published caches.
     private final List<IntPredicate> evicting = new CopyOnWriteArrayList<>();
+
     // shortcut: probe only the last opened buffer on this thread; resolve through the
     // write handler if interleaved buffers make these misses significant.
     private final ThreadLocal<WeakReference<SegmentWrites>> recent = new ThreadLocal<>();
@@ -110,7 +117,8 @@ final class PendingSegmentTracker {
         writes.staging = new Staging(writes, generation, abandoned);
         live.add(writes.staging);
         pending.put(id, writes.staging);
-        // Staging holds cache entries that can retain the store and this ThreadLocal's key.
+
+        // A strong hint would retain staged entries and their caches for the thread's lifetime.
         recent.set(new WeakReference<>(writes));
         return writes;
     }
@@ -241,6 +249,7 @@ final class PendingSegmentTracker {
         int kind = key.kind().ordinal();
         Entry<?> previous = staging.entries.get(key);
         long addedWeight = (long) entry.weight() - (previous == null ? 0 : previous.weight());
+
         // When the budget is full, skip caching; never publish an unwritten record.
         if (!staging.released && (previous != null || stagedCount[kind] < budget)
                 && stagedWeight[kind] + addedWeight <= MAX_STAGED_WEIGHT) {
@@ -284,6 +293,7 @@ final class PendingSegmentTracker {
             return published;
         }
         int limit = stagingBudget(published.capacity());
+
         // A token never registered is never current.
         Object token = tokenDuringEviction(generation, current);
         return new Cache<>() {

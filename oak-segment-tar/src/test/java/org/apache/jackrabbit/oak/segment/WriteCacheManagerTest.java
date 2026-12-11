@@ -305,6 +305,7 @@ public class WriteCacheManagerTest {
         assertEquals(1, manager.getStringCacheStats().getHitCount());
         assertEquals(1, manager.getStringCacheStats().getMissCount());
         assertEquals(1, manager.getNodeCacheStats().getHitCount());
+        assertEquals(1, manager.getNodeCacheStats().getMissCount());
 
         tracker.segmentWritten(writes);
         assertEquals(replacement, manager.getStringCache(0).get("first"));

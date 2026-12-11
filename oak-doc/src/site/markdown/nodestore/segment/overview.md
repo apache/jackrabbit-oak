@@ -75,9 +75,8 @@ the caller selects a mode with `CacheBuilder.asyncMaintenance(boolean)`.
 
 By default, the writer reuses cached string, template, and node records only after their
 segment has been written to the archive or from the writing thread's own active
-segment. Pending entries
-are kept with their buffer and published to the shared deduplication caches only
-after the segment store accepts the write. This prevents forward
+segment. Pending entries are kept with their buffer and published to the shared
+deduplication caches only after the segment store accepts the write. This prevents forward
 references from these caches without forcing a disk sync or advancing the
 durable journal. Other record reuse paths are unchanged. Set
 `-Doak.segmentNodeStore.preventDeduplicationForwardReferences=false` before
@@ -93,9 +92,9 @@ store accepts the first write, only that buffer's entry is published. The other
 buffers' staged cache entries are dropped immediately, but their records are still
 written if those buffers are later flushed rather than abandoned. The string,
 template, and node deduplication CacheStats MBeans include staged entries in their
-size and weight, and count lookups satisfied from staging as hits. Where writer
-access tracking is enabled, the
-`access-count` and `miss-count` metrics report the final lookup outcome, including pending hits.
+size and weight, and count lookups satisfied from staging as hits. Where writer access
+tracking is enabled, the `access-count` and `miss-count` metrics report the final lookup
+outcome, including pending hits.
 
 ## <a name="garbage-collection"/> Garbage Collection
 
