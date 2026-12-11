@@ -23,7 +23,9 @@ import org.apache.jackrabbit.oak.spi.commit.EditorProvider;
 import org.apache.jackrabbit.oak.spi.commit.VisibleEditor;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
+import org.apache.jackrabbit.oak.spi.state.NodeStore;
 import org.apache.jackrabbit.oak.spi.toggle.Feature;
+import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -35,6 +37,11 @@ public class IndexUpdateProvider implements EditorProvider {
      * it for all index updates in the JVM.
      */
     public static final String FT_OAK_12458 = "FT_OAK-12458";
+
+    /**
+     * Enables live reindex monitoring and lazy gauge registration.
+     */
+    public static final String FT_OAK_12568 = "FT_OAK-12568";
 
     private static final IndexUpdateCallback NOOP_CALLBACK = () -> {};
 
@@ -51,6 +58,10 @@ public class IndexUpdateProvider implements EditorProvider {
     private Feature indexDefinitionAuditFeature;
 
     private boolean indexDefinitionAuditEnabled = Boolean.getBoolean(IndexDefinitionAudit.ENABLED_PROPERTY);
+
+    private NodeStore reindexProgressStore;
+
+    private Feature reindexProgressFeature;
 
     public IndexUpdateProvider(IndexEditorProvider provider, boolean failOnMissingIndexProvider) {
         this(provider, null, failOnMissingIndexProvider);
@@ -77,7 +88,25 @@ public class IndexUpdateProvider implements EditorProvider {
                 .withMissingProviderStrategy(missingStrategy);
         editor.setIgnoreReindexFlags(ignoreReindexFlags);
         editor.setIndexDefinitionAuditEnabled(isIndexDefinitionAuditEnabled());
+        editor.setReindexProgress(reindexProgressStore, reindexProgressFeature);
         return VisibleEditor.wrap(editor);
+    }
+
+    /**
+     * Associates live reindex progress with this repository for the IndexManager MBean.
+     * Monitoring requires the supplied feature toggle {@link #FT_OAK_12568} to be enabled.
+     */
+    public void setReindexProgress(@Nullable NodeStore store, @Nullable Feature feature) {
+        this.reindexProgressStore = store;
+        this.reindexProgressFeature = feature;
+    }
+
+    /**
+     * Configures live reindex monitoring. Gauges are registered lazily when an enabled reindex starts.
+     */
+    public void setReindexProgress(NodeStore store, @Nullable Feature feature, StatisticsProvider statisticsProvider) {
+        setReindexProgress(store, feature);
+        ReindexProgress.configureMetrics(store, statisticsProvider);
     }
 
     public void setCorruptIndexHandler(CorruptIndexHandler corruptIndexHandler) {
