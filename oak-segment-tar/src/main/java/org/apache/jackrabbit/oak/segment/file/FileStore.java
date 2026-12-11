@@ -40,6 +40,7 @@ import java.nio.ByteBuffer;
 import org.apache.jackrabbit.oak.commons.pio.Closer;
 import org.apache.jackrabbit.oak.segment.RecordId;
 import org.apache.jackrabbit.oak.segment.Segment;
+import org.apache.jackrabbit.oak.segment.SegmentCache;
 import org.apache.jackrabbit.oak.segment.SegmentId;
 import org.apache.jackrabbit.oak.segment.SegmentBufferWriterPool;
 import org.apache.jackrabbit.oak.segment.SegmentNodeState;
@@ -96,6 +97,9 @@ public class FileStore extends AbstractFileStore {
     private final GarbageCollector garbageCollector;
 
     private final TarFiles tarFiles;
+
+    /** Shared by all reads, so cache hits allocate nothing. */
+    private final SegmentCache.Loader cacheLoader = this::readSegmentUncached;
 
     private final RepositoryLock repositoryLock;
 
@@ -514,8 +518,15 @@ public class FileStore extends AbstractFileStore {
     @Override
     @NotNull
     public Segment readSegment(final SegmentId id) {
+        // Hits from either tier don't need the shutdown guard
+        Segment cached = segmentCache.getSegmentIfPresent(id);
+        if (cached != null) {
+            return cached;
+        }
+        // Take the guard before entering the cache: a miss holds a cache bin lock while loading,
+        // and the shutdown flush holds the guard while putting segments into the cache
         try (ShutDownCloser ignored = shutDown.keepAlive()) {
-            return segmentCache.getSegment(id, () -> readSegmentUncached(id));
+            return segmentCache.getSegment(id, cacheLoader);
         } catch (ExecutionException | RuntimeException e) {
             RepositoryNotReachableException re = asRepositoryNotReachableException(e);
             if (re != null) {

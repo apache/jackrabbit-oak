@@ -147,7 +147,7 @@ public abstract class AbstractFileStore implements SegmentStore, Closeable {
         this.tracker = new SegmentTracker(new SegmentIdFactory() {
             @Override @NotNull
             public SegmentId newSegmentId(long msb, long lsb) {
-                return new SegmentId(AbstractFileStore.this, msb, lsb, segmentCache::recordHit);
+                return new SegmentId(AbstractFileStore.this, msb, lsb);
             }
         });
         this.blobStore = builder.getBlobStore();

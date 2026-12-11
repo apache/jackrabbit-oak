@@ -359,6 +359,7 @@ public class SegmentBufferWriter implements WriteOperationHandler {
             SegmentId segmentId = segment.getSegmentId();
             LOG.debug("Writing data segment: {} ", statistics);
             store.writeSegment(segmentId, buffer, buffer.length - totalLength, totalLength);
+            segmentId.flushed();
             newSegment(store);
         }
     }

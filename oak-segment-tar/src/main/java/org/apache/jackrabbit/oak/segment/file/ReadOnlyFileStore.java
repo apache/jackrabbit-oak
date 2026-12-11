@@ -35,6 +35,7 @@ import java.util.function.Consumer;
 import org.apache.jackrabbit.oak.commons.pio.Closer;
 import org.apache.jackrabbit.oak.segment.RecordId;
 import org.apache.jackrabbit.oak.segment.Segment;
+import org.apache.jackrabbit.oak.segment.SegmentCache;
 import org.apache.jackrabbit.oak.segment.SegmentId;
 import org.apache.jackrabbit.oak.segment.SegmentWriter;
 import org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions;
@@ -57,6 +58,9 @@ public class ReadOnlyFileStore extends AbstractFileStore {
             .getLogger(ReadOnlyFileStore.class);
 
     private final TarFiles tarFiles;
+
+    /** Shared by all reads, so cache hits allocate nothing. */
+    private final SegmentCache.Loader cacheLoader = this::readSegmentUncached;
 
     @NotNull
     private final SegmentWriter writer;
@@ -127,7 +131,7 @@ public class ReadOnlyFileStore extends AbstractFileStore {
     @NotNull
     public Segment readSegment(final SegmentId id) {
         try {
-            return segmentCache.getSegment(id, () -> readSegmentUncached(id));
+            return segmentCache.getSegment(id, cacheLoader);
         } catch (ExecutionException | RuntimeException e) {
             throw asSegmentNotFoundException(e, id);
         }

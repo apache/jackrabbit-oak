@@ -66,8 +66,9 @@ public class MockReadOnlyFileStore extends ReadOnlyFileStore {
         readFailure = failure;
     }
     
+    /** Counts actual loads; cache hits don't reach this. */
     @Override
-    public @NotNull Segment readSegment(SegmentId id) {
+    Segment readSegmentUncached(SegmentId id) {
         readSegmentCount++;
         if (readSegmentCount > failAfterReadSegmentCount) {
             if (readFailure != null) {
@@ -75,6 +76,6 @@ public class MockReadOnlyFileStore extends ReadOnlyFileStore {
             }
             throw new SegmentNotFoundException(id);
         }
-        return super.readSegment(id);
+        return super.readSegmentUncached(id);
     }
 }
