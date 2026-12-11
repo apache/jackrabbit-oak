@@ -68,6 +68,14 @@ interface WriteOperationHandler {
     throws IOException;
 
     /**
+     * Whether this thread can reference an earlier record in the given segment.
+     * Subsequent writes for the given generation must use that segment or append it first.
+     */
+    default boolean canReferenceInFlightSegment(@NotNull SegmentId id, @NotNull GCGeneration generation) {
+        return false;
+    }
+
+    /**
      * Flush any pending changes on any {@link SegmentBufferWriter} managed by this instance.
      * @param store  the {@code SegmentStore} instance to write the {@code Segment} to
      * @throws IOException
