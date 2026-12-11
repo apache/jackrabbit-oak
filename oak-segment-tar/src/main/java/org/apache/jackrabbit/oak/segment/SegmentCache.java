@@ -132,7 +132,7 @@ public abstract class SegmentCache {
      * the OSGi Whiteboard {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
      * registered under {@link #FT_OAK_12214} for diagnosis or A/B runs.
      */
-    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED = new AtomicBoolean(true);
+    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED = new AtomicBoolean(false);
 
     private static class NonEmptyCache extends SegmentCache {
 
