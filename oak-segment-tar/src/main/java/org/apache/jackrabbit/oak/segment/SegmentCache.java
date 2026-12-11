@@ -129,11 +129,13 @@ public abstract class SegmentCache {
     /**
      * Whether L1 memoised hits are propagated to L2 so W-TinyLFU / LRU state matches actual access.
      * Defaults to {@code false} to avoid per-hit L2 lookup CPU contention (OAK-12577).
-     * Enable via the OSGi Whiteboard
+     * Set {@code oak.segmentCache.propagateL1HitsToL2=true} before this class is initialised
+     * to enable propagation initially, or change it at runtime via the OSGi Whiteboard
      * {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
      * registered under {@link #FT_OAK_12214}.
      */
-    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED = new AtomicBoolean(false);
+    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED =
+            new AtomicBoolean(Boolean.getBoolean("oak.segmentCache.propagateL1HitsToL2"));
 
     private static class NonEmptyCache extends SegmentCache {
 
