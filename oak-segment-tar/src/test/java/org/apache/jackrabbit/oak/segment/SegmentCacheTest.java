@@ -29,8 +29,11 @@ import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -243,9 +246,10 @@ public class SegmentCacheTest {
         onRemove.invoke(cache, key, value, cause);
     }
 
-    /** The default skips L2 lookups but counts L1 hits, and runtime opt-in remains reversible. */
+    /** Propagation can be toggled without affecting L1 hit accounting. */
     @Test
     public void l1HitsOnlyTouchL2WhenPropagationEnabled() throws ReflectiveOperationException {
+        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(false);
         Cache<SegmentId, Segment> l2Cache = CacheBuilder.<SegmentId, Segment>newBuilder()
                 .maximumSize(1)
                 .recordStats()
@@ -268,6 +272,59 @@ public class SegmentCacheTest {
         assertSame(segment1, id1.getSegment());
         assertEquals(3, cache.getCacheStats().getHitCount());
         assertEquals(1, l2Cache.stats().requestCount());
+    }
+
+    /** The startup property controls the initial state without preventing runtime changes. */
+    @Test
+    public void systemPropertyInitialisesPropagationToggle() throws IOException, ReflectiveOperationException {
+        String property = "oak.segmentCache.propagateL1HitsToL2";
+        String previousValue = System.getProperty(property);
+        try {
+            System.clearProperty(property);
+            assertFalse(loadIsolatedPropagationToggle().get());
+
+            System.setProperty(property, "true");
+            AtomicBoolean toggle = loadIsolatedPropagationToggle();
+            assertTrue(toggle.get());
+            toggle.set(false);
+            assertFalse(toggle.get());
+
+            System.setProperty(property, "false");
+            toggle = loadIsolatedPropagationToggle();
+            assertFalse(toggle.get());
+            toggle.set(true);
+            assertTrue(toggle.get());
+        } finally {
+            if (previousValue == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previousValue);
+            }
+        }
+    }
+
+    private static AtomicBoolean loadIsolatedPropagationToggle() throws IOException, ReflectiveOperationException {
+        String className = SegmentCache.class.getName();
+        URL location = SegmentCache.class.getProtectionDomain().getCodeSource().getLocation();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {location}, SegmentCache.class.getClassLoader()) {
+            @Override
+            protected synchronized Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.equals(className) && !name.startsWith(className + "$")) {
+                    return super.loadClass(name, resolve);
+                }
+                Class<?> type = findLoadedClass(name);
+                if (type == null) {
+                    type = findClass(name);
+                }
+                if (resolve) {
+                    resolveClass(type);
+                }
+                return type;
+            }
+        }) {
+            Class<?> type = Class.forName(className, true, loader);
+            return (AtomicBoolean) type.getField("FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED").get(null);
+        }
     }
 
     /**
