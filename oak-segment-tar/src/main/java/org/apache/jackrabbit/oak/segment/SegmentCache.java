@@ -171,7 +171,10 @@ public abstract class SegmentCache {
          * clobbering a fresher, concurrently loaded segment.
          */
         private void onRemove(@NotNull SegmentId key, Segment value, @NotNull EvictionCause cause) {
-            stats.evictionCount.incrementAndGet();
+            boolean wasEvicted = (cause != EvictionCause.REPLACED && cause != EvictionCause.EXPLICIT);
+            if (wasEvicted) {
+                stats.evictionCount.incrementAndGet();
+            }
             if (value != null) {
                 stats.currentWeight.addAndGet(-segmentWeight(value));
                 key.compareAndUnload(value);
