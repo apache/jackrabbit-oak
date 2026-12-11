@@ -946,6 +946,48 @@ public abstract class FunctionIndexCommonTest extends AbstractQueryTest {
     }
 
     @Test
+    public void coalesceDateRangeWithDeclaredType() throws Exception {
+        coalesceDateRange(true);
+    }
+
+    @Test
+    public void coalesceDateRangeWithoutDeclaredType() throws Exception {
+        coalesceDateRange(false);
+    }
+
+    private void coalesceDateRange(boolean declareType) throws Exception {
+        IndexDefinitionBuilder idxb = indexOptions.createIndexDefinitionBuilder().noAsync();
+        IndexDefinitionBuilder.PropertyRule property = idxb.indexRule("nt:unstructured")
+                .property("createdModifiedCombined", null).function(
+                        "fn:coalesce(jcr:content/@lastModified, @created)").propertyIndex().ordered();
+        if (declareType) {
+            property.type("Date");
+        }
+        idxb.build(root.getTree("/oak:index").addChild("coalesceDate"));
+        root.commit();
+
+        Tree test = root.getTree("/").addChild("test");
+        for (String name : List.of("before", "boundary", "modified", "created", "missing")) {
+            test.addChild(name).setProperty(JCR_PRIMARYTYPE, NT_UNSTRUCTURED, Type.NAME);
+        }
+        test.getChild("before").setProperty("created", "2025-12-31T00:00:00.000Z", Type.DATE);
+        test.getChild("boundary").setProperty("created", "2026-01-01T00:00:00.000Z", Type.DATE);
+        Tree modified = test.getChild("modified");
+        modified.setProperty("created", "2025-01-01T00:00:00.000Z", Type.DATE);
+        modified.addChild("jcr:content").setProperty("lastModified", "2026-02-01T00:00:00.000Z", Type.DATE);
+        test.getChild("created").setProperty("created", "2026-03-01T00:00:00.000Z", Type.DATE);
+        root.commit();
+
+        String query = "select * from [nt:unstructured] where coalesce([jcr:content/lastModified], [created])";
+        assertEventually(() -> {
+            assertPlanAndQuery(query + " > cast('2026-01-01T00:00:00.000Z' as date)",
+                    "/oak:index/coalesceDate", List.of("/test/created", "/test/modified"));
+            assertPlanAndQuery(query + " <= cast('2026-01-01T00:00:00.000Z' as date)",
+                    "/oak:index/coalesceDate", List.of("/test/before", "/test/boundary"));
+        });
+    }
+
+    @Test
     public void coalesce() throws Exception {
         IndexDefinitionBuilder idxb = indexOptions.createIndexDefinitionBuilder().noAsync();
         idxb.indexRule("nt:base").property("foo", null).function(
