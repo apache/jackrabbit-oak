@@ -28,7 +28,6 @@ import org.ops4j.pax.exam.Option;
 import org.ops4j.pax.exam.options.ModifiableCompositeOption;
 
 import static org.apache.sling.testing.paxexam.SlingOptions.scr;
-import static org.apache.sling.testing.paxexam.SlingOptions.slingCommonsMetrics;
 import static org.ops4j.pax.exam.CoreOptions.composite;
 import static org.ops4j.pax.exam.CoreOptions.frameworkProperty;
 import static org.ops4j.pax.exam.CoreOptions.junitBundles;
@@ -73,7 +72,9 @@ public abstract class CompositeTestSupport extends TestSupport {
     public static Option oak() {
         return composite(
             scr(),
-            slingCommonsMetrics(),
+            // Sling's helper pins Metrics 3.x, which cannot resolve Segment Tar's Metrics import.
+            mavenBundle().groupId("io.dropwizard.metrics").artifactId("metrics-core").versionAsInProject(),
+            mavenBundle().groupId("io.dropwizard.metrics").artifactId("metrics-jmx").versionAsInProject(),
             jackrabbit(),
             mavenBundle().groupId(JACKRABBIT_GROUP_ID).artifactId("oak-shaded-guava").versionAsInProject(),
             mavenBundle().groupId(JACKRABBIT_GROUP_ID).artifactId("oak-commons").versionAsInProject(),

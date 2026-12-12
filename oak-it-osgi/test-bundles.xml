@@ -80,6 +80,7 @@
         <include>org.apache.jackrabbit:oak-auth-external</include>
         <include>org.apache.jackrabbit:oak-auth-ldap</include>
         <include>io.dropwizard.metrics:metrics-core</include>
+        <include>io.dropwizard.metrics:metrics-jmx</include>
       </includes>
       <excludes>
         <exclude>*:*:test-jar:*</exclude>
