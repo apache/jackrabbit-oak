@@ -92,8 +92,7 @@ final class PendingSegmentTracker {
     private final ReferenceQueue<SegmentWrites> abandoned = new ReferenceQueue<>();
 
     // Buffers staging each key, so that the first accepted write wins and later ones stay isolated.
-    // Membership changes hold the tracker monitor; publication snapshots each set
-    // before removing entries from other buffers.
+    // Membership changes hold the tracker monitor.
     private final Map<Key, Set<Staging>> stagers = new HashMap<>();
 
     private final int[] stagedCount = new int[Kind.values().length];
@@ -135,11 +134,10 @@ final class PendingSegmentTracker {
                 unstage(staging, key);
                 if (isCurrent(entry.generation(), entry.token())) {
                     entry.publish();
-                    for (Staging other : List.copyOf(stagers.getOrDefault(key, Set.of()))) {
-                        if (other.generation == staging.generation) {
-                            unstage(other, key);
-                        }
-                    }
+                    stagers.computeIfPresent(key, (k, buffers) -> {
+                        buffers.removeIf(other -> other.generation == staging.generation && removeStagedEntry(other, k));
+                        return buffers.isEmpty() ? null : buffers;
+                    });
                 }
             }
         } finally {
@@ -172,16 +170,23 @@ final class PendingSegmentTracker {
     }
 
     private void unstage(Staging staging, Key key) {
-        Entry<?> old = staging.entries.remove(key);
-        if (old != null) {
-            int kind = key.kind().ordinal();
-            stagedCount[kind]--;
-            stagedWeight[kind] -= old.weight();
+        if (removeStagedEntry(staging, key)) {
             stagers.computeIfPresent(key, (k, buffers) -> {
                 buffers.remove(staging);
                 return buffers.isEmpty() ? null : buffers;
             });
         }
+    }
+
+    private boolean removeStagedEntry(Staging staging, Key key) {
+        Entry<?> old = staging.entries.remove(key);
+        if (old == null) {
+            return false;
+        }
+        int kind = key.kind().ordinal();
+        stagedCount[kind]--;
+        stagedWeight[kind] -= old.weight();
+        return true;
     }
 
     private void release(Staging staging) {

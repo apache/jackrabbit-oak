@@ -255,12 +255,19 @@ public class WriteCacheManagerTest {
         manager.getStringCache(0, id -> true).put("shared", new RecordId(firstId, 0));
         PendingSegmentTracker.SegmentWrites second = tracker.segmentOpened(secondId, 0);
         manager.getStringCache(0, id -> true).put("shared", new RecordId(secondId, 0));
-        assertEquals(2, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        SegmentId thirdId = new SegmentId(SegmentStore.EMPTY_STORE, 3, 0xa000000000000003L);
+        PendingSegmentTracker.SegmentWrites third = tracker.segmentOpened(thirdId, 1);
+        RecordId nextGeneration = new RecordId(thirdId, 0);
+        manager.getStringCache(1, id -> true).put("shared", nextGeneration);
+        assertEquals(3, tracker.staged(PendingSegmentTracker.Kind.STRING));
 
         tracker.segmentWritten(first);
-        assertEquals(0, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        assertEquals(1, tracker.staged(PendingSegmentTracker.Kind.STRING));
         tracker.segmentWritten(second);
         assertEquals(new RecordId(firstId, 0), manager.getStringCache(0).get("shared"));
+        tracker.segmentWritten(third);
+        assertEquals(0, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        assertEquals(nextGeneration, manager.getStringCache(1).get("shared"));
     }
 
     @Test
