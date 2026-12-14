@@ -25,6 +25,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 
 import java.io.IOException;
+import java.lang.ref.Reference;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -38,6 +39,7 @@ import org.apache.jackrabbit.oak.stats.DefaultStatisticsProvider;
 import org.apache.jackrabbit.oak.stats.MeterStats;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.apache.jackrabbit.oak.stats.StatsOptions;
+import org.awaitility.Awaitility;
 import org.junit.Test;
 
 public class WriteCacheManagerTest {
@@ -172,7 +174,7 @@ public class WriteCacheManagerTest {
     }
 
     @Test
-    public void purgeRunsUnlockedWithoutRevivingTheEvictedGeneration() throws Exception {
+    public void purgeRunsUnlockedWithoutRevivingTheEvictedGeneration() {
         Default manager = new Default();
         PendingSegmentTracker tracker = manager.pendingSegments();
         RecordId recordId = RecordId.NULL;
@@ -203,7 +205,7 @@ public class WriteCacheManagerTest {
     }
 
     @Test
-    public void stagingBudgetIsSharedAndReleasedByAbandonedBuffers() throws InterruptedException {
+    public void stagingBudgetIsSharedAndReleasedByAbandonedBuffers() {
         assertEquals(8, PendingSegmentTracker.stagingBudget(1));
         assertEquals(25, PendingSegmentTracker.stagingBudget(100));
         assertEquals(3750, PendingSegmentTracker.stagingBudget(15000));
@@ -215,6 +217,21 @@ public class WriteCacheManagerTest {
         SegmentId secondId = new SegmentId(SegmentStore.EMPTY_STORE, 2, 0xa000000000000002L);
         SegmentId thirdId = new SegmentId(SegmentStore.EMPTY_STORE, 3, 0xa000000000000003L);
 
+        stageAndAbandonBuffer(manager, cache, firstId, secondId);
+        Awaitility.await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+            System.gc();
+            assertEquals(0, tracker.staged(PendingSegmentTracker.Kind.STRING));
+        });
+        assertNull(manager.getStringCache(0).get("first0"));
+        PendingSegmentTracker.SegmentWrites third = tracker.segmentOpened(thirdId, 0);
+        cache.put("third", new RecordId(thirdId, 0));
+        tracker.segmentWritten(third);
+        assertEquals(new RecordId(thirdId, 0), manager.getStringCache(0).get("third"));
+    }
+
+    private static void stageAndAbandonBuffer(Default manager, Cache<String, RecordId> cache,
+            SegmentId firstId, SegmentId secondId) {
+        PendingSegmentTracker tracker = manager.pendingSegments();
         PendingSegmentTracker.SegmentWrites first = tracker.segmentOpened(firstId, 0);
         for (int i = 0; i < 8; i++) {
             cache.put("first" + i, new RecordId(firstId, i));
@@ -224,21 +241,8 @@ public class WriteCacheManagerTest {
         assertEquals(8, tracker.staged(PendingSegmentTracker.Kind.STRING));
         tracker.segmentWritten(second);
         assertNull(manager.getStringCache(0).get("second"));
-        // Drop the first buffer without publishing, like a writer discarded after a failed flush.
-        java.lang.ref.Reference.reachabilityFence(first);
-        first = null; // the interpreter would otherwise keep the local alive
-
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (tracker.staged(PendingSegmentTracker.Kind.STRING) > 0 && System.nanoTime() < deadline) {
-            System.gc();
-            Thread.sleep(10);
-        }
-        assertEquals(0, tracker.staged(PendingSegmentTracker.Kind.STRING));
-        assertNull(manager.getStringCache(0).get("first0"));
-        PendingSegmentTracker.SegmentWrites third = tracker.segmentOpened(thirdId, 0);
-        cache.put("third", new RecordId(thirdId, 0));
-        tracker.segmentWritten(third);
-        assertEquals(new RecordId(thirdId, 0), manager.getStringCache(0).get("third"));
+        // Keep the first buffer alive until this method returns without publishing it.
+        Reference.reachabilityFence(first);
     }
 
     @Test

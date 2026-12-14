@@ -16,7 +16,6 @@
  */
 package org.apache.jackrabbit.oak.segment;
 
-import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
@@ -195,8 +194,8 @@ final class PendingSegmentTracker {
     }
 
     private void drainAbandoned() {
-        for (Reference<? extends SegmentWrites> ref; (ref = abandoned.poll()) != null; ) {
-            release((Staging) ref);
+        for (Staging staging; (staging = (Staging) abandoned.poll()) != null; ) {
+            release(staging);
         }
     }
 

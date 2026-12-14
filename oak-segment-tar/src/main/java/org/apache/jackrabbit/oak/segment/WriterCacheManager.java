@@ -27,6 +27,7 @@ import java.util.Iterator;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.api.jmx.CacheStatsMBean;
@@ -419,10 +420,10 @@ public abstract class WriterCacheManager {
 
         private <T> RecordCacheStats recordCacheStats(String name, Iterable<RecordCache<T>> caches,
                 PendingSegmentTracker.Kind kind) {
-            Supplier<Long> sizes = accumulateRecordCacheSizes(caches);
-            Supplier<Long> weights = accumulateRecordCacheWeights(caches);
+            LongSupplier sizes = accumulateRecordCacheSizes(caches);
+            LongSupplier weights = accumulateRecordCacheWeights(caches);
             return new RecordCacheStats(name, accumulateRecordCacheStats(caches),
-                    () -> sizes.get() + staged(kind), () -> weights.get() + stagedWeight(kind));
+                    () -> sizes.getAsLong() + staged(kind), () -> weights.getAsLong() + stagedWeight(kind));
         }
 
         @NotNull
@@ -438,7 +439,7 @@ public abstract class WriterCacheManager {
         }
 
         @NotNull
-        public static <T> Supplier<Long> accumulateRecordCacheSizes(
+        public static <T> LongSupplier accumulateRecordCacheSizes(
                 final Iterable<RecordCache<T>> caches) {
             return () -> {
                 long size = 0;
@@ -450,7 +451,7 @@ public abstract class WriterCacheManager {
         }
 
         @NotNull
-        public static <T> Supplier<Long> accumulateRecordCacheWeights(
+        public static <T> LongSupplier accumulateRecordCacheWeights(
                 final Iterable<RecordCache<T>> caches) {
             return () -> {
                 long size = 0;
