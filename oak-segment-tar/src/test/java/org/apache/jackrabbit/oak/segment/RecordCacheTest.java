@@ -57,6 +57,7 @@ public class RecordCacheTest {
         assertNull(cache.get("any"));
 
         cache.put("key", (newRecordId(idProvider, rnd)));
+        cache.cleanUp();
         assertNull(cache.get("key"));
     }
 
@@ -149,6 +150,7 @@ public class RecordCacheTest {
 
         // Drain pending evictions. The removal callback can still run asynchronously.
         cache.cleanUp();
+        assertEquals(1, cache.size());
         awaitWeight(cache, 1);
     }
 
