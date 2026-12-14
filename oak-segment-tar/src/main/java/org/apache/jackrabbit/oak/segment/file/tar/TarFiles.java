@@ -55,6 +55,7 @@ import org.apache.jackrabbit.oak.commons.collections.ListUtils;
 import org.apache.jackrabbit.oak.commons.internal.concurrent.ForkJoinUtils;
 import org.apache.jackrabbit.oak.commons.conditions.Validate;
 import org.apache.jackrabbit.oak.segment.file.FileReaper;
+import org.apache.jackrabbit.oak.segment.file.UnrecoverableArchiveException;
 import org.apache.jackrabbit.oak.segment.spi.monitor.FileStoreMonitor;
 import org.apache.jackrabbit.oak.segment.spi.monitor.FileStoreMonitorAdapter;
 import org.apache.jackrabbit.oak.segment.spi.monitor.IOMonitor;
@@ -364,6 +365,9 @@ public class TarFiles implements Closeable {
      */
     private TarWriter writer;
 
+    // Guarded by lock. A closed archive cannot safely accept or flush any more writes.
+    private UnrecoverableArchiveException archiveFailure;
+
     /**
      * If {@code true}, a user requested this instance to close. This flag is
      * used in long running, background operations - like {@link
@@ -608,6 +612,7 @@ public class TarFiles implements Closeable {
         checkInitialised();
         lock.readLock().lock();
         try {
+            checkArchiveFailure();
             writer.flush();
         } finally {
             lock.readLock().unlock();
@@ -671,6 +676,7 @@ public class TarFiles implements Closeable {
         checkInitialised();
         lock.writeLock().lock();
         try {
+            checkArchiveFailure();
             long size = writer.writeEntry(
                     id.getMostSignificantBits(),
                     id.getLeastSignificantBits(),
@@ -709,7 +715,14 @@ public class TarFiles implements Closeable {
      *                     or the TAR writer.
      */
     private void internalNewWriter() throws IOException {
-        TarWriter newWriter = writer.createNextGeneration();
+        checkArchiveFailure();
+        TarWriter newWriter;
+        try {
+            newWriter = writer.createNextGeneration();
+        } catch (UnrecoverableArchiveException e) {
+            archiveFailure = e;
+            throw e;
+        }
         if (newWriter == writer) {
             return;
         }
@@ -718,6 +731,12 @@ public class TarFiles implements Closeable {
         segmentCount.inc(getSegmentCount(reader));
         readerCount.inc();
         writer = newWriter;
+    }
+
+    private void checkArchiveFailure() throws UnrecoverableArchiveException {
+        if (archiveFailure != null) {
+            throw new UnrecoverableArchiveException("The current TAR archive failed to close", archiveFailure);
+        }
     }
 
     void newWriter() throws IOException {

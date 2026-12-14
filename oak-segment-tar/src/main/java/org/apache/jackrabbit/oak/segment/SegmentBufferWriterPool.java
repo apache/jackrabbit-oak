@@ -23,6 +23,7 @@ import static java.util.Objects.requireNonNull;
 import static java.lang.Thread.currentThread;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.ArrayDeque;
 import java.util.Collection;
@@ -215,7 +216,7 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
                 if (id != null) {
                     return id;
                 }
-                if (!referencesOtherBuffer(writer)) {
+                if (!referencesOtherBuffer(writer, writers.values())) {
                     return record.write(writer, store);
                 }
             } finally {
@@ -251,15 +252,6 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
             return writer != null && writer.canReferenceInFlightSegment(id, generation);
         }
 
-        private boolean referencesOtherBuffer(SegmentBufferWriter writer) {
-            for (SegmentBufferWriter other : writers.values()) {
-                if (writer != other && writer.referencesOpenSegmentOf(other)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         @NotNull
         private SegmentBufferWriter getWriter(long threadId, @NotNull GCGeneration gcGeneration) {
             SimpleImmutableEntry<?,?> key = new SimpleImmutableEntry<>(threadId, gcGeneration);
@@ -269,6 +261,15 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
 
     abstract RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
                          @Nullable PendingSegmentTracker pending) throws IOException;
+
+    private static boolean referencesOtherBuffer(SegmentBufferWriter writer, Collection<SegmentBufferWriter> writers) {
+        for (SegmentBufferWriter other : writers) {
+            if (writer != other && writer.referencesOpenSegmentOf(other)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static RecordId writeAfterRollover(RecordWriters.RecordWriter record, SegmentStore store,
                                                SegmentBufferWriter writer,
@@ -329,7 +330,11 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
             }
             RecordId id = executeLocked(generation, writer -> {
                 writer.trackPendingSegments(pending);
-                return record.tryWrite(writer, store);
+                RecordId result = record.tryWrite(writer, store);
+                if (result == null && !referencesOtherBuffer(writer, writers.values())) {
+                    return record.write(writer, store);
+                }
+                return result;
             });
             if (id != null) {
                 return id;
@@ -350,7 +355,14 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
 
         @Override
         public void flush(@NotNull SegmentStore store) throws IOException {
-            flushLock.writeLock().lock();
+            try {
+                flushLock.writeLock().lockInterruptibly();
+            } catch (InterruptedException e) {
+                currentThread().interrupt();
+                var interrupted = new InterruptedIOException("Interrupted while waiting to flush segment buffers");
+                interrupted.initCause(e);
+                throw interrupted;
+            }
             try {
                 try {
                     flushBatch(store, writers.values());

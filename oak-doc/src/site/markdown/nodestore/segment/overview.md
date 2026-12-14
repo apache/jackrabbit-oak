@@ -102,7 +102,8 @@ outcome, including pending hits.
 
 Explicit writer-pool flushes append dependencies before dependents when both segments
 are still buffered in the same flush batch. Both the global and thread-specific writer pools
-also append pending dependencies before a full segment rolls over, without flushing unrelated buffers.
+also append dependencies still buffered in the same writer pool before a full segment rolls over,
+without flushing unrelated buffers.
 Neither ordering step can eliminate dependency cycles. Set
 `-Doak.segmentNodeStore.orderWriterPoolFlush=false` to disable dependency ordering.
 The global writer pool waits for active buffer writes to finish before it flushes and

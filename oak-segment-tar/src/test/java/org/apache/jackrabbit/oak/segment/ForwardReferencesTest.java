@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,8 +48,15 @@ import java.util.function.Consumer;
 
 import org.apache.jackrabbit.oak.api.CommitFailedException;
 import org.apache.jackrabbit.oak.segment.file.FileStore;
+import org.apache.jackrabbit.oak.segment.file.UnrecoverableArchiveException;
+import org.apache.jackrabbit.oak.segment.file.tar.SegmentTarManager;
+import org.apache.jackrabbit.oak.segment.file.tar.SegmentTarWriter;
+import org.apache.jackrabbit.oak.segment.file.tar.TarPersistence;
 import org.apache.jackrabbit.oak.segment.memory.MemoryStore;
+import org.apache.jackrabbit.oak.segment.spi.monitor.FileStoreMonitor;
+import org.apache.jackrabbit.oak.segment.spi.monitor.IOMonitor;
 import org.apache.jackrabbit.oak.segment.spi.monitor.IOMonitorAdapter;
+import org.apache.jackrabbit.oak.segment.spi.monitor.RemoteStoreMonitor;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
@@ -244,6 +252,99 @@ class ForwardReferencesTest {
         assertEquals(List.of(), store.forwardReferences());
     }
 
+    @Test
+    void terminalRolloverCannotJournalAnUnwrittenHead() throws Exception {
+        File folder = directory.toFile();
+        var persistence = new TarPersistence(folder) {
+            @Override
+            public SegmentTarManager createArchiveManager(boolean mapping, boolean offHeap, IOMonitor io,
+                    FileStoreMonitor files, RemoteStoreMonitor remote) {
+                return new SegmentTarManager(folder, files, io, mapping, offHeap) {
+                    @Override
+                    public SegmentTarWriter create(String name) {
+                        return new SegmentTarWriter(new File(folder, name), files, io) {
+                            @Override
+                            public void writeGraph(byte[] data) throws IOException {
+                                throw new IOException("Cannot close archive");
+                            }
+                        };
+                    }
+                };
+            }
+        };
+        Path journal = directory.resolve("journal.log");
+        String durableJournal;
+        try (FileStore store = fileStoreBuilder(folder).withMaxFileSize(1)
+                .withCustomPersistence(persistence).build()) {
+            store.flush();
+            durableJournal = Files.readString(journal);
+            byte[] filler = new byte[960 * 1024];
+            store.writeSegment(store.getSegmentIdProvider().newBulkSegmentId(), filler, 0, filler.length);
+
+            var nodes = SegmentNodeStoreBuilders.builder(store).build();
+            commit(nodes, root -> root.setProperty("buffered", true));
+            assertFalse(store.containsSegment(store.getHead().getRecordId().getSegmentId()));
+
+            var writer = (DefaultSegmentWriter) store.getWriter();
+            var rollover = first.submit(() -> {
+                byte[] block = new byte[Segment.MAX_SEGMENT_SIZE / 2];
+                writer.writeBlock(block, 0, block.length);
+                assertThrows(UnrecoverableArchiveException.class, () -> writer.writeBlock(block, 0, block.length));
+                return null;
+            });
+            rollover.get(10, SECONDS);
+
+            assertThrows(UnrecoverableArchiveException.class, store::flush);
+            assertEquals(durableJournal, Files.readString(journal));
+            assertThrows(UnrecoverableArchiveException.class, () ->
+                    store.writeSegment(store.getSegmentIdProvider().newBulkSegmentId(), filler, 0, filler.length));
+        }
+        assertEquals(durableJournal, Files.readString(journal));
+    }
+
+    @Test
+    void independentGlobalRolloverDoesNotBlockBufferedWrites() throws Exception {
+        var store = new RecordingMemoryStore();
+        var pool = SegmentBufferWriterPool.factory(store.getSegmentIdProvider(), "global", () -> GCGeneration.NULL)
+                .newPool(SegmentBufferWriterPool.PoolType.GLOBAL);
+        byte[] block = new byte[Segment.MAX_SEGMENT_SIZE / 2];
+        var record = RecordWriters.newBlockWriter(block, 0, block.length);
+        var pauser = newSingleThreadExecutor(task -> new Thread(task, RecordingMemoryStore.PAUSED_APPEND));
+        try {
+            var paused = pauser.submit(() -> {
+                pool.writeRecord(GCGeneration.NULL, record, store, null);
+                return pool.writeRecord(GCGeneration.NULL, record, store, null);
+            });
+            assertTrue(store.appending.await(10, SECONDS));
+            first.submit(() -> pool.writeRecord(GCGeneration.NULL, record, store, null)).get(5, SECONDS);
+            assertEquals(List.of(), store.written);
+            store.resume.countDown();
+            paused.get(10, SECONDS);
+        } finally {
+            store.resume.countDown();
+            pauser.shutdownNow();
+        }
+    }
+
+    @Test
+    void recoverableFlushFailureRetriesRemainingDependenciesInOrder() throws Exception {
+        var store = new RecordingMemoryStore();
+        var writer = store.getWriter();
+        RecordId head = first.submit(() -> writer.writeNode(node(store, 0, null))).get(10, SECONDS);
+        RecordId middle = second.submit(() -> writer.writeNode(node(store, 1, head))).get(10, SECONDS);
+        RecordId tail = writer.writeNode(node(store, 2, middle));
+        UUID firstId = head.getSegmentId().asUUID();
+        UUID middleId = middle.getSegmentId().asUUID();
+        UUID lastId = tail.getSegmentId().asUUID();
+
+        store.failAppend = middleId;
+        assertThrows(IOException.class, writer::flush);
+        assertEquals(List.of(firstId), store.written);
+
+        writer.flush();
+        assertEquals(List.of(firstId, middleId, lastId), store.written);
+    }
+
     @RepeatedTest(4)
     void parallelCompaction() throws Exception {
         List<UUID> written = Collections.synchronizedList(new ArrayList<>());
@@ -328,6 +429,8 @@ class ForwardReferencesTest {
 
         final CountDownLatch resume = new CountDownLatch(1);
 
+        UUID failAppend;
+
         RecordingMemoryStore() throws IOException {
         }
 
@@ -341,6 +444,10 @@ class ForwardReferencesTest {
                     Thread.currentThread().interrupt();
                     throw new IOException(e);
                 }
+            }
+            if (id.asUUID().equals(failAppend)) {
+                failAppend = null;
+                throw new IOException("Injected append failure");
             }
             super.writeSegment(id, data, offset, length);
             if (written != null) {
