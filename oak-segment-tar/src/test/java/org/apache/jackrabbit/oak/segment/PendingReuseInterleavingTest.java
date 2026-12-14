@@ -84,9 +84,11 @@ class PendingReuseInterleavingTest {
             public boolean canReferenceInFlightSegment(SegmentId id, GCGeneration gcGeneration) {
                 boolean eligible = pool.canReferenceInFlightSegment(id, gcGeneration);
                 if (pauseNextCheck.compareAndSet(true, false)) {
-                    // Let a flush detach the source buffer before the cached ID is consumed.
+                    // Let a flush start appending the source buffer before the cached ID is consumed.
                     eligibilityChecked.countDown();
                     await(store.appendStarted);
+                    // The global pool blocks writes until the flush has appended its batch.
+                    store.resumeAppend.countDown();
                 }
                 return eligible;
             }
@@ -110,7 +112,7 @@ class PendingReuseInterleavingTest {
         RecordId dependent;
         try {
             dependent = writer.writeBlob(new BlobStoreBlob(null, blobId));
-            // Roll over the replacement buffer while the detached source buffer is blocked.
+            // Roll over the replacement buffer after the flush.
             for (int i = 0; i < 32; i++) {
                 writer.writeString(i + "b".repeat(12_000));
             }

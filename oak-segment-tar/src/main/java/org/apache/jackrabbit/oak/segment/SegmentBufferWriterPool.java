@@ -24,24 +24,24 @@ import static java.lang.Thread.currentThread;
 
 import java.io.IOException;
 import java.util.AbstractMap.SimpleImmutableEntry;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReadWriteLock;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
-import org.apache.jackrabbit.oak.commons.conditions.Validate;
+import org.apache.jackrabbit.oak.segment.file.UnrecoverableArchiveException;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * This {@link WriteOperationHandler} uses a pool of {@link SegmentBufferWriter}s,
@@ -112,6 +112,59 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         return new SegmentBufferWriterPoolFactory(idProvider, wid, gcGeneration);
     }
 
+    private static final boolean ORDER_FLUSH = Boolean.parseBoolean(
+            System.getProperty("oak.segmentNodeStore.orderWriterPoolFlush", "true"));
+
+    static void flushInDependencyOrder(SegmentStore store, Collection<SegmentBufferWriter> writers)
+            throws IOException {
+        flushInDependencyOrder(store, writers, null);
+    }
+
+    private static void flushInDependencyOrder(SegmentStore store, Collection<SegmentBufferWriter> writers,
+                                                @Nullable SegmentId root) throws IOException {
+        Map<SegmentId, SegmentBufferWriter> pending = new HashMap<>();
+        for (SegmentBufferWriter writer : writers) {
+            SegmentId id = writer.pendingSegmentId();
+            if (id != null) {
+                pending.put(id, writer);
+            }
+        }
+        SegmentBufferWriter rootWriter = root == null ? null : pending.get(root);
+        if (root != null && rootWriter == null) {
+            return;
+        }
+        record Frame(SegmentBufferWriter writer, Iterator<SegmentId> dependencies) { }
+        Deque<Frame> stack = new ArrayDeque<>();
+        for (SegmentBufferWriter writer : rootWriter == null ? writers : List.of(rootWriter)) {
+            if (pending.remove(writer.pendingSegmentId()) == null) {
+                continue;
+            }
+            stack.push(new Frame(writer, writer.pendingSegmentReferences().iterator()));
+            while (!stack.isEmpty()) {
+                Frame frame = stack.peek();
+                if (!frame.dependencies().hasNext()) {
+                    stack.pop().writer().flush(store);
+                } else {
+                    // An absent entry is outside this batch or already visited, including cycle back edges.
+                    SegmentBufferWriter dependency = pending.remove(frame.dependencies().next());
+                    if (dependency != null) {
+                        stack.push(new Frame(dependency, dependency.pendingSegmentReferences().iterator()));
+                    }
+                }
+            }
+        }
+    }
+
+    private static void flushBatch(SegmentStore store, Collection<SegmentBufferWriter> writers) throws IOException {
+        if (ORDER_FLUSH) {
+            flushInDependencyOrder(store, writers);
+        } else {
+            for (SegmentBufferWriter writer : writers) {
+                writer.flush(store);
+            }
+        }
+    }
+
     private static class ThreadSpecificSegmentBufferWriterPool extends SegmentBufferWriterPool {
         /**
          * Read write lock protecting the state of this pool. Multiple threads can access their writers in parallel,
@@ -148,12 +201,42 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         }
 
         @Override
+        RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
+                         @Nullable PendingSegmentTracker pending) throws IOException {
+            long threadId = currentThread().getId();
+            lock.readLock().lock();
+            try {
+                SegmentBufferWriter writer = getWriter(threadId, generation);
+                writer.trackPendingSegments(pending);
+                if (!ORDER_FLUSH) {
+                    return record.write(writer, store);
+                }
+                RecordId id = record.tryWrite(writer, store);
+                if (id != null) {
+                    return id;
+                }
+                if (!referencesOtherBuffer(writer)) {
+                    return record.write(writer, store);
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+
+            lock.writeLock().lock();
+            try {
+                SegmentBufferWriter writer = getWriter(threadId, generation);
+                writer.trackPendingSegments(pending);
+                return writeAfterRollover(record, store, writer, writers::values);
+            } finally {
+                lock.writeLock().unlock();
+            }
+        }
+
+        @Override
         public void flush(@NotNull SegmentStore store) throws IOException {
             lock.writeLock().lock();
             try {
-                for (SegmentBufferWriter writer : writers.values()) {
-                    writer.flush(store);
-                }
+                flushBatch(store, writers.values());
                 writers.clear();
             } finally {
                 lock.writeLock().unlock();
@@ -168,6 +251,15 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
             return writer != null && writer.canReferenceInFlightSegment(id, generation);
         }
 
+        private boolean referencesOtherBuffer(SegmentBufferWriter writer) {
+            for (SegmentBufferWriter other : writers.values()) {
+                if (writer != other && writer.referencesOpenSegmentOf(other)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         @NotNull
         private SegmentBufferWriter getWriter(long threadId, @NotNull GCGeneration gcGeneration) {
             SimpleImmutableEntry<?,?> key = new SimpleImmutableEntry<>(threadId, gcGeneration);
@@ -175,34 +267,26 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         }
     }
 
+    abstract RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
+                         @Nullable PendingSegmentTracker pending) throws IOException;
+
+    private static RecordId writeAfterRollover(RecordWriters.RecordWriter record, SegmentStore store,
+                                               SegmentBufferWriter writer,
+                                               Supplier<Collection<SegmentBufferWriter>> writers) throws IOException {
+        // Another flush may have made room while this writer waited for the exclusive lock.
+        RecordId id = record.tryWrite(writer, store);
+        if (id != null) {
+            return id;
+        }
+        flushInDependencyOrder(store, writers.get(), writer.pendingSegmentId());
+        return record.write(writer, store);
+    }
+
     private static class GlobalSegmentBufferWriterPool extends SegmentBufferWriterPool {
-        /**
-         * Lock protecting the state of this pool. Neither of {@link #writers},
-         * {@link #borrowed} and {@link #disposed} must be modified without owning
-         * this lock.
-         */
-        private final ReentrantLock lock = new ReentrantLock(true);
+        // A successor must not roll over while its predecessor is being appended.
+        private final ReadWriteLock flushLock = new ReentrantReadWriteLock(true);
 
-        /**
-         * Condition signaled when a writer is returned to {@link #disposed},
-         * allowing {@link #flush} to proceed once all borrowed writers are returned.
-         */
-        private final Condition writersReturned = lock.newCondition();
-
-        /**
-         * Pool of current writers that are not in use
-         */
-        private final Map<Object, SegmentBufferWriter> writers = new HashMap<>();
-
-        /**
-         * Writers that are currently in use
-         */
-        private final Set<SegmentBufferWriter> borrowed = new HashSet<>();
-
-        /**
-         * Retired writers that have not yet been flushed
-         */
-        private final Set<SegmentBufferWriter> disposed = new HashSet<>();
+        private final ConcurrentMap<Object, SegmentBufferWriter> writers = new ConcurrentHashMap<>();
 
         public GlobalSegmentBufferWriterPool(
                 @NotNull SegmentIdProvider idProvider,
@@ -215,100 +299,69 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         @Override
         public RecordId execute(@NotNull GCGeneration gcGeneration, @NotNull WriteOperation writeOperation)
                 throws IOException {
-            SimpleImmutableEntry<?,?> key = new SimpleImmutableEntry<>(currentThread(), gcGeneration);
-            SegmentBufferWriter writer = borrowWriter(key, gcGeneration);
+            return requireNonNull(executeLocked(gcGeneration, writeOperation::execute));
+        }
+
+        private interface BufferOperation {
+            @Nullable RecordId execute(SegmentBufferWriter writer) throws IOException;
+        }
+
+        @Nullable
+        private RecordId executeLocked(GCGeneration gcGeneration, BufferOperation writeOperation)
+                throws IOException {
+            flushLock.readLock().lock();
             try {
-                return writeOperation.execute(writer);
+                var key = new SimpleImmutableEntry<>(currentThread(), gcGeneration);
+                return writeOperation.execute(writers.computeIfAbsent(key, k -> newWriter(gcGeneration)));
             } finally {
-                returnWriter(key, writer);
+                flushLock.readLock().unlock();
+            }
+        }
+
+        @Override
+        RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
+                         @Nullable PendingSegmentTracker pending) throws IOException {
+            if (!ORDER_FLUSH) {
+                return requireNonNull(executeLocked(generation, writer -> {
+                    writer.trackPendingSegments(pending);
+                    return record.write(writer, store);
+                }));
+            }
+            RecordId id = executeLocked(generation, writer -> {
+                writer.trackPendingSegments(pending);
+                return record.tryWrite(writer, store);
+            });
+            if (id != null) {
+                return id;
+            }
+            flushLock.writeLock().lock();
+            try {
+                return requireNonNull(executeLocked(generation, writer -> {
+                    writer.trackPendingSegments(pending);
+                    return writeAfterRollover(record, store, writer, writers::values);
+                }));
+            } catch (UnrecoverableArchiveException e) {
+                writers.clear();
+                throw e;
+            } finally {
+                flushLock.writeLock().unlock();
             }
         }
 
         @Override
         public void flush(@NotNull SegmentStore store) throws IOException {
-            List<SegmentBufferWriter> toFlush = new ArrayList<>();
-            List<SegmentBufferWriter> toReturn = new ArrayList<>();
-
-            lock.lock();
+            flushLock.writeLock().lock();
             try {
-                // Collect all writers that are not currently in use and clear
-                // the list so they won't get re-used anymore.
-                toFlush.addAll(writers.values());
+                try {
+                    flushBatch(store, writers.values());
+                } catch (UnrecoverableArchiveException e) {
+                    // Shutdown must not retry writes against the closed archive.
+                    writers.clear();
+                    throw e;
+                }
                 writers.clear();
-
-                // Collect all borrowed writers, which we need to wait for.
-                // Clear the list so they will get disposed once returned.
-                toReturn.addAll(borrowed);
-                borrowed.clear();
             } finally {
-                lock.unlock();
-            }
-
-            // Wait for the return of the borrowed writers. This is the
-            // case once all of them appear in the disposed set.
-            lock.lock();
-            try {
-                while (!disposed.containsAll(toReturn)) {
-                    try {
-                        writersReturned.await();
-                    } catch (InterruptedException e) {
-                        currentThread().interrupt();
-                        break;
-                    }
-                }
-                if (disposed.containsAll(toReturn)) {
-                    // Collect all disposed writers and clear the list to mark them
-                    // as flushed.
-                    toFlush.addAll(toReturn);
-                    disposed.removeAll(toReturn);
-                }
-            } finally {
-                lock.unlock();
-            }
-
-            // Call flush from outside the pool monitor to avoid potential
-            // deadlocks of that method calling SegmentStore.writeSegment
-            for (SegmentBufferWriter writer : toFlush) {
-                writer.flush(store);
-            }
-        }
-
-        /**
-         * Return a writer from the pool by its {@code key}. This method may return
-         * a fresh writer at any time. Callers need to return a writer before
-         * borrowing it again. Failing to do so leads to undefined behaviour.
-         */
-        @NotNull
-        private SegmentBufferWriter borrowWriter(@NotNull Object key, @NotNull GCGeneration gcGeneration) {
-            lock.lock();
-            try {
-                SegmentBufferWriter writer = writers.remove(key);
-                if (writer == null) {
-                    writer = newWriter(gcGeneration);
-                }
-                borrowed.add(writer);
-                return writer;
-            } finally {
-                lock.unlock();
-            }
-        }
-
-        /**
-         * Return a writer to the pool using the {@code key} that was used to borrow
-         * it.
-         */
-        private void returnWriter(Object key, SegmentBufferWriter writer) {
-            lock.lock();
-            try {
-                if (borrowed.remove(writer)) {
-                    Validate.checkState(writers.put(key, writer) == null);
-                } else {
-                    // Defer flush this writer as it was borrowed while flush() was called.
-                    disposed.add(writer);
-                    writersReturned.signalAll();
-                }
-            } finally {
-                lock.unlock();
+                flushLock.writeLock().unlock();
             }
         }
     }
