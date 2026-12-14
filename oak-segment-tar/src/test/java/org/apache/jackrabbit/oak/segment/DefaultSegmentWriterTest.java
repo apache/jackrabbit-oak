@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -337,18 +338,20 @@ public class DefaultSegmentWriterTest {
     }
 
     @Test
-    public void globalPoolLimitsPendingHitsToTheThreadsBuffer() throws Exception {
+    public void globalPoolDoesNotReusePendingRecords() throws Exception {
         DefaultSegmentWriter pooled = defaultSegmentWriterBuilder("test").withWriterPool().build(store.fileStore());
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
+            // A concurrent flush could detach the buffer and append it after the consumer.
             RecordId original = pooled.writeString(HELLO_WORLD);
-            assertEquals(original, pooled.writeString(HELLO_WORLD));
+            RecordId again = pooled.writeString(HELLO_WORLD);
+            assertNotEquals(original, again);
             RecordId copy = executor.submit(() -> pooled.writeString(HELLO_WORLD)).get(10, TimeUnit.SECONDS);
             assertNotEquals(original.getSegmentId(), copy.getSegmentId());
 
             pooled.flush();
             RecordId shared = pooled.writeString(HELLO_WORLD);
-            assertTrue(original.equals(shared) || copy.equals(shared));
+            assertTrue(Set.of(original, again, copy).contains(shared));
         } finally {
             executor.shutdownNow();
         }

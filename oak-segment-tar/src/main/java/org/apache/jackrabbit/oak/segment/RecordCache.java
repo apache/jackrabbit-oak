@@ -162,9 +162,10 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
 
         @Override
         public @NotNull CacheStatsSnapshot getStats() {
+            // A newer pending-hit correction must not be applied to an older backing snapshot.
+            long pending = pendingHits.sum();
             CacheStatsSnapshot snapshot = cache.stats();
             // any addition to the cache counts as load by our definition
-            long pending = pendingHits.sum();
             return new CacheStatsSnapshot(snapshot.hitCount() + pending, snapshot.missCount() - pending,
                     loadCount.sum(), 0, 0, snapshot.evictionCount());
         }

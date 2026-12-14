@@ -73,9 +73,11 @@ the caller selects a mode with `CacheBuilder.asyncMaintenance(boolean)`.
 
 ### Writer deduplication cache
 
-By default, the writer reuses cached string, template, and node records only after their
-segment has been written to the archive or from the writing thread's own active
-segment. Pending entries are kept with their buffer and published to the shared
+By default, the writer reuses cached string, template, and node records only after the
+segment store has accepted their segment, or from the writing thread's own active segment
+in a writer without a pool or with a thread-specific pool. The global writer pool does
+not reuse pending records, because a concurrent flush could append their segment after
+the segment that references them. Pending entries are kept with their buffer and published to the shared
 deduplication caches only after the segment store accepts the write. This prevents forward
 references from these caches without forcing a disk sync or advancing the
 durable journal. Other record reuse paths are unchanged. Set

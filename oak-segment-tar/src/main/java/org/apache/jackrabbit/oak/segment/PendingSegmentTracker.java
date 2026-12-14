@@ -19,7 +19,6 @@ package org.apache.jackrabbit.oak.segment;
 import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -94,8 +93,9 @@ final class PendingSegmentTracker {
     private final ReferenceQueue<SegmentWrites> abandoned = new ReferenceQueue<>();
 
     // Buffers staging each key, so that the first accepted write wins and later ones stay isolated.
-    // Lists are immutable, so they can be iterated while entries are unstaged.
-    private final Map<Key, List<Staging>> stagers = new HashMap<>();
+    // Membership changes hold the tracker monitor; publication snapshots each set
+    // before removing entries from other buffers.
+    private final Map<Key, Set<Staging>> stagers = new HashMap<>();
 
     private final int[] stagedCount = new int[Kind.values().length];
     private final long[] stagedWeight = new long[Kind.values().length];
@@ -136,7 +136,7 @@ final class PendingSegmentTracker {
                 unstage(staging, key);
                 if (isCurrent(entry.generation(), entry.token())) {
                     entry.publish();
-                    for (Staging other : stagers.getOrDefault(key, List.of())) {
+                    for (Staging other : List.copyOf(stagers.getOrDefault(key, Set.of()))) {
                         if (other.generation == staging.generation) {
                             unstage(other, key);
                         }
@@ -168,11 +168,7 @@ final class PendingSegmentTracker {
         stagedWeight[kind] += entry.weight() - (old == null ? 0 : old.weight());
         if (old == null) {
             stagedCount[kind]++;
-            stagers.merge(key, List.of(staging), (a, b) -> {
-                List<Staging> both = new ArrayList<>(a);
-                both.addAll(b);
-                return List.copyOf(both);
-            });
+            stagers.computeIfAbsent(key, ignored -> new HashSet<>()).add(staging);
         }
     }
 
@@ -182,13 +178,9 @@ final class PendingSegmentTracker {
             int kind = key.kind().ordinal();
             stagedCount[kind]--;
             stagedWeight[kind] -= old.weight();
-            stagers.computeIfPresent(key, (k, list) -> {
-                if (list.size() == 1) {
-                    return list.get(0) == staging ? null : list;
-                }
-                List<Staging> rest = new ArrayList<>(list);
-                rest.remove(staging);
-                return List.copyOf(rest);
+            stagers.computeIfPresent(key, (k, buffers) -> {
+                buffers.remove(staging);
+                return buffers.isEmpty() ? null : buffers;
             });
         }
     }
@@ -287,7 +279,8 @@ final class PendingSegmentTracker {
     <K> Cache<K, RecordId> stagingCache(int generation, Supplier<Cache<K, RecordId>> factory,
             Kind kind, Predicate<SegmentId> canReusePending) {
         // Take the token before the cache: a token older than an eviction is retired by it.
-        Object current = tokens.computeIfAbsent(generation, ignored -> new Object());
+        Object current = tokenDuringEviction(generation,
+                tokens.computeIfAbsent(generation, ignored -> new Object()));
         Cache<K, RecordId> published = factory.get();
         if (published instanceof RecordCache<?> records && !records.isEnabled()) {
             return published;
@@ -318,13 +311,14 @@ final class PendingSegmentTracker {
                     return id;
                 }
                 SegmentWrites writes = recentWrites();
-                if (writes != null && canReusePending.test(writes.id)) {
+                if (writes != null) {
                     id = PendingSegmentTracker.this.get(writes, new Key(kind, key));
-                    if (id != null) {
+                    if (id != null && canReusePending.test(writes.id)) {
                         published.pendingHit();
+                        return id;
                     }
                 }
-                return id;
+                return null;
             }
         };
     }
