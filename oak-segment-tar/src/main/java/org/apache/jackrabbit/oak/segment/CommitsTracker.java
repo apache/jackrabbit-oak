@@ -53,7 +53,9 @@ class CommitsTracker {
     private final String[] threadGroups;
     private final int otherWritersLimit;
     private final ConcurrentMap<String, Commit> queuedWritersMap;
-    private final Queue<Commit> commits = new ConcurrentLinkedQueue<>();
+    private final Queue<CompletedCommit> commits = new ConcurrentLinkedQueue<>();
+
+    private record CompletedCommit(String threadName, long queued) { }
 
     /*
      * Read access via getCurrentWriter() happens usually on a separate thread, thus volatile
@@ -143,12 +145,12 @@ class CommitsTracker {
 
     public void trackExecutedCommitOf(Thread thread) {
         long t = System.currentTimeMillis();
-        final Iterator<Commit> it = commits.iterator();
+        final Iterator<CompletedCommit> it = commits.iterator();
 
         // Purge the queue
         // Avoiding removeIf allows us to bail out early. See OAK-7885
         while (it.hasNext()) {
-            if (it.next().getQueued() < t - 60000) {
+            if (it.next().queued() < t - 60000) {
                 it.remove();
             } else {
                 break;
@@ -157,7 +159,7 @@ class CommitsTracker {
 
         if (currentCommit != null) {
             currentCommit.applied();
-            commits.offer(currentCommit);
+            commits.offer(new CompletedCommit(currentCommit.getThreadName(), currentCommit.getQueued()));
             currentCommit = null;
         }
     }
@@ -188,9 +190,9 @@ class CommitsTracker {
     public Map<String, Long> getCommitsCountPerGroupLastMinute() {
         Map<String, Long> commitsPerGroup = new HashMap<>();
         long t = System.currentTimeMillis() - 60000;
-        for (Commit commit : commits) {
-            if (commit.getQueued() > t) {
-                String group = findGroupFor(commit.threadName);
+        for (CompletedCommit commit : commits) {
+            if (commit.queued() > t) {
+                String group = findGroupFor(commit.threadName());
                 if (!"other".equals(group)) {
                     commitsPerGroup.compute(group, (k, v) -> v == null ? 1 : v + 1);
                 }
@@ -202,11 +204,11 @@ class CommitsTracker {
     public Map<String, Long> getCommitsCountOthersLastMinute() {
         Map<String, Long> commitsOther = new LRUMap<>(otherWritersLimit);
         long t = System.currentTimeMillis() - 60000;
-        for (Commit commit : commits) {
-            if (commit.getQueued() > t) {
-                String group = findGroupFor(commit.threadName);
+        for (CompletedCommit commit : commits) {
+            if (commit.queued() > t) {
+                String group = findGroupFor(commit.threadName());
                 if ("other".equals(group)) {
-                    commitsOther.compute(commit.threadName, (k, v) -> v == null ? 1 : v + 1);
+                    commitsOther.compute(commit.threadName(), (k, v) -> v == null ? 1 : v + 1);
                 }
             }
         }
