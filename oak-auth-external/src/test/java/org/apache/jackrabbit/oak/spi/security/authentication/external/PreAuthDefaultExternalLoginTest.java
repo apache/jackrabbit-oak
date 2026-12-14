@@ -23,6 +23,7 @@ import org.apache.jackrabbit.oak.security.authentication.user.LoginModuleImpl;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.basic.DefaultSyncContext;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.impl.ExternalLoginModule;
 import org.apache.jackrabbit.oak.spi.security.user.UserConstants;
+import org.jetbrains.annotations.NotNull;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -37,6 +38,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -45,6 +47,8 @@ import static org.junit.Assert.assertNull;
  * Testing improvements made for <a href="https://issues.apache.org/jira/browse/OAK-3508">OAK-3508</a>
  */
 public class PreAuthDefaultExternalLoginTest extends ExternalLoginTestBase {
+
+    private static final String USER_ALIAS = "test-user-alias";
 
     private final Map<String, Object> preAuthOptions = new HashMap<>();
 
@@ -56,6 +60,18 @@ public class PreAuthDefaultExternalLoginTest extends ExternalLoginTestBase {
     @After
     public void after() throws Exception {
         super.after();
+    }
+
+    /** Allows the test provider to resolve an alias to its canonical user ID. */
+    @NotNull
+    @Override
+    protected ExternalIdentityProvider createIDP() {
+        return new TestIdentityProvider() {
+            @Override
+            public ExternalUser getUser(@NotNull String userId) throws ExternalIdentityException {
+                return super.getUser(USER_ALIAS.equals(userId) ? USER_ID : userId);
+            }
+        };
     }
 
     /**
@@ -176,6 +192,32 @@ public class PreAuthDefaultExternalLoginTest extends ExternalLoginTestBase {
 
             // user _should_ not have been re-synced
             assertEquals(lastSynced, DefaultSyncContext.createSyncedIdentity(u).lastSynced());
+        }
+    }
+
+    /** Verifies that a pre-authenticated alias can log in as an already-synced user. */
+    @Test
+    public void testPreAuthenticatedAliasResolvesToUpToDateUser() throws Exception {
+        syncConfig.user().setExpirationTime(Long.MAX_VALUE);
+
+        UserManager userManager = getUserManager(root);
+        SyncHandler handler = syncManager.getSyncHandler(syncConfig.getName());
+        SyncContext syncContext = handler.createContext(idp, userManager, getValueFactory(root));
+        SyncedIdentity identity;
+        try {
+            identity = syncContext.sync(idp.getUser(USER_ID)).getIdentity();
+        } finally {
+            syncContext.close();
+        }
+        root.commit();
+        assertNotNull(identity);
+        assertFalse(handler.requiresSync(identity));
+        assertNull(userManager.getAuthorizable(USER_ALIAS));
+
+        PreAuthCredentials creds = new PreAuthCredentials(USER_ALIAS);
+        try (ContentSession session = login(creds)) {
+            assertEquals(PreAuthCredentials.PRE_AUTH_DONE, creds.getMessage());
+            assertEquals(USER_ID, session.getAuthInfo().getUserID());
         }
     }
 
