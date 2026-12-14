@@ -102,6 +102,38 @@ public class LockBasedScheduler implements Scheduler {
 
     private static final Logger log = LoggerFactory.getLogger(LockBasedScheduler.class);
 
+    private static final ThreadLocal<Object> WRITE_SCOPE = new ThreadLocal<>();
+
+    private final Object writeScope = Boolean.parseBoolean(
+            System.getProperty("oak.segmentNodeStore.shareCommitBuffer", "true")) ? new Object() : null;
+
+    @Nullable
+    public static Object getWriteScope() {
+        return WRITE_SCOPE.get();
+    }
+
+    private <T, E extends Exception> T writeInCommitScope(CommitWrite<T, E> write) throws E {
+        Object previous = WRITE_SCOPE.get();
+        if (previous == null && writeScope == null) {
+            return write.run();
+        }
+        WRITE_SCOPE.set(writeScope);
+        try {
+            return write.run();
+        } finally {
+            if (previous == null) {
+                WRITE_SCOPE.remove();
+            } else {
+                WRITE_SCOPE.set(previous);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface CommitWrite<T, E extends Exception> {
+        T run() throws E;
+    }
+
     /**
      * Flag controlling the commit lock fairness
      */
@@ -289,14 +321,14 @@ public class LockBasedScheduler implements Scheduler {
 
     private NodeState execute(Commit commit) throws CommitFailedException, InterruptedException {
         // only do the merge if there are some changes to commit
-        if (commit.hasChanges()) {
+        if (writeInCommitScope(commit::hasChanges)) {
             long start = System.nanoTime();
             
             int count = 0;
             for (long backoff = 1; backoff < MAXIMUM_BACKOFF; backoff *= 2) {
                 refreshHead(true);
                 SegmentNodeState before = head.get();
-                SegmentNodeState after = commit.apply(before);
+                SegmentNodeState after = writeInCommitScope(() -> commit.apply(before));
                 
                 if (revisions.setHead(before.getRecordId(), after.getRecordId())) {
                     head.set(after);
@@ -331,7 +363,7 @@ public class LockBasedScheduler implements Scheduler {
             CPCreator cpc = new CPCreator(name, lifetime, properties);
             if (commitSemaphore.tryAcquire(checkpointsLockWaitTime, TimeUnit.SECONDS)) {
                 try {
-                    if (cpc.call()) {
+                    if (writeInCommitScope(cpc::call)) {
                         return name;
                     }
                 } finally {
@@ -367,7 +399,7 @@ public class LockBasedScheduler implements Scheduler {
                     NodeBuilder cp = builder.child("checkpoints").child(name);
                     if (cp.exists()) {
                         cp.remove();
-                        SegmentNodeState newState = builder.getNodeState();
+                        SegmentNodeState newState = writeInCommitScope(builder::getNodeState);
                         if (revisions.setHead(state.getRecordId(), newState.getRecordId())) {
                             refreshHead(false);
                             return true;
