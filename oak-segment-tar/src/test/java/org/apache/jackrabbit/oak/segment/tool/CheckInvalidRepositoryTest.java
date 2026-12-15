@@ -62,6 +62,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class CheckInvalidRepositoryTest extends CheckRepositoryTestBase {
 
+    // The latest head spans the builder buffer and the commit buffer; checkpoints need more reads.
+    private static final int HEAD_SEGMENT_READS = 3;
+
     private Output log;
 
     @Override
@@ -226,7 +229,7 @@ public class CheckInvalidRepositoryTest extends CheckRepositoryTestBase {
         File journalFile = new File(path, "journal.log");
 
         MockReadOnlyFileStore mockStore = MockReadOnlyFileStore.buildMock(path, journalFile);
-        mockStore.failAfterReadSegmentCount(2);
+        mockStore.failAfterReadSegmentCount(HEAD_SEGMENT_READS);
 
         ConsistencyCheckResult result = checkConsistencyFailFast(mockStore, journalFile);
 
@@ -242,7 +245,7 @@ public class CheckInvalidRepositoryTest extends CheckRepositoryTestBase {
         File path = new File(temporaryFolder.getRoot().getAbsolutePath());
         File journalFile = new File(path, "journal.log");
         MockReadOnlyFileStore mockStore = MockReadOnlyFileStore.buildMock(path, journalFile);
-        mockStore.failAfterReadSegmentCount(2);
+        mockStore.failAfterReadSegmentCount(HEAD_SEGMENT_READS);
 
         ConsistencyCheckResult result = checkConsistencyLenient(mockStore, journalFile);
 
