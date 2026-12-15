@@ -229,17 +229,17 @@ class ForwardReferencesTest {
         var pool = SegmentBufferWriterPool.factory(store.getSegmentIdProvider(), "c", () -> GCGeneration.NULL)
                 .newPool(SegmentBufferWriterPool.PoolType.THREAD_SPECIFIC);
         byte[] block = new byte[Segment.MAX_SEGMENT_SIZE / 2];
-        var record = RecordWriters.newBlockWriter(block, 0, block.length);
+        var recordWriter = RecordWriters.newBlockWriter(block, 0, block.length);
         var pauser = newSingleThreadExecutor(task -> new Thread(task, RecordingMemoryStore.PAUSED_APPEND));
         try {
             var paused = pauser.submit(() -> {
-                pool.writeRecord(GCGeneration.NULL, record, store, null);
-                return pool.writeRecord(GCGeneration.NULL, record, store, null);
+                pool.writeRecord(GCGeneration.NULL, recordWriter, store, null);
+                return pool.writeRecord(GCGeneration.NULL, recordWriter, store, null);
             });
             assertTrue(store.appending.await(10, SECONDS));
             first.submit(() -> {
-                pool.writeRecord(GCGeneration.NULL, record, store, null);
-                return pool.writeRecord(GCGeneration.NULL, record, store, null);
+                pool.writeRecord(GCGeneration.NULL, recordWriter, store, null);
+                return pool.writeRecord(GCGeneration.NULL, recordWriter, store, null);
             }).get(5, SECONDS);
             assertEquals(1, store.written.size());
             store.resume.countDown();
@@ -308,15 +308,15 @@ class ForwardReferencesTest {
         var pool = SegmentBufferWriterPool.factory(store.getSegmentIdProvider(), "global", () -> GCGeneration.NULL)
                 .newPool(SegmentBufferWriterPool.PoolType.GLOBAL);
         byte[] block = new byte[Segment.MAX_SEGMENT_SIZE / 2];
-        var record = RecordWriters.newBlockWriter(block, 0, block.length);
+        var recordWriter = RecordWriters.newBlockWriter(block, 0, block.length);
         var pauser = newSingleThreadExecutor(task -> new Thread(task, RecordingMemoryStore.PAUSED_APPEND));
         try {
             var paused = pauser.submit(() -> {
-                pool.writeRecord(GCGeneration.NULL, record, store, null);
-                return pool.writeRecord(GCGeneration.NULL, record, store, null);
+                pool.writeRecord(GCGeneration.NULL, recordWriter, store, null);
+                return pool.writeRecord(GCGeneration.NULL, recordWriter, store, null);
             });
             assertTrue(store.appending.await(10, SECONDS));
-            first.submit(() -> pool.writeRecord(GCGeneration.NULL, record, store, null)).get(5, SECONDS);
+            first.submit(() -> pool.writeRecord(GCGeneration.NULL, recordWriter, store, null)).get(5, SECONDS);
             assertEquals(List.of(), store.written);
             store.resume.countDown();
             paused.get(10, SECONDS);

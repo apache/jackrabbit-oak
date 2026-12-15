@@ -30,7 +30,6 @@ import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -130,27 +129,34 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
                 pending.put(id, writer);
             }
         }
-        SegmentBufferWriter rootWriter = root == null ? null : pending.get(root);
-        if (root != null && rootWriter == null) {
+        if (root != null) {
+            SegmentBufferWriter rootWriter = pending.remove(root);
+            if (rootWriter != null) {
+                flushDependenciesFirst(store, rootWriter, pending);
+            }
             return;
         }
+        for (SegmentBufferWriter writer : writers) {
+            if (pending.remove(writer.pendingSegmentId()) != null) {
+                flushDependenciesFirst(store, writer, pending);
+            }
+        }
+    }
+
+    private static void flushDependenciesFirst(SegmentStore store, SegmentBufferWriter writer,
+                                               Map<SegmentId, SegmentBufferWriter> pending) throws IOException {
         record Frame(SegmentBufferWriter writer, Iterator<SegmentId> dependencies) { }
         Deque<Frame> stack = new ArrayDeque<>();
-        for (SegmentBufferWriter writer : rootWriter == null ? writers : List.of(rootWriter)) {
-            if (pending.remove(writer.pendingSegmentId()) == null) {
-                continue;
-            }
-            stack.push(new Frame(writer, writer.pendingSegmentReferences().iterator()));
-            while (!stack.isEmpty()) {
-                Frame frame = stack.peek();
-                if (!frame.dependencies().hasNext()) {
-                    stack.pop().writer().flush(store);
-                } else {
-                    // An absent entry is outside this batch or already visited, including cycle back edges.
-                    SegmentBufferWriter dependency = pending.remove(frame.dependencies().next());
-                    if (dependency != null) {
-                        stack.push(new Frame(dependency, dependency.pendingSegmentReferences().iterator()));
-                    }
+        stack.push(new Frame(writer, writer.pendingSegmentReferences().iterator()));
+        while (!stack.isEmpty()) {
+            Frame frame = stack.peek();
+            if (!frame.dependencies().hasNext()) {
+                stack.pop().writer().flush(store);
+            } else {
+                // An absent entry is outside this batch or already visited, including cycle back edges.
+                SegmentBufferWriter dependency = pending.remove(frame.dependencies().next());
+                if (dependency != null) {
+                    stack.push(new Frame(dependency, dependency.pendingSegmentReferences().iterator()));
                 }
             }
         }
@@ -202,7 +208,7 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         }
 
         @Override
-        RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
+        RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter recordWriter, SegmentStore store,
                          @Nullable PendingSegmentTracker pending) throws IOException {
             long threadId = currentThread().getId();
             lock.readLock().lock();
@@ -210,14 +216,14 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
                 SegmentBufferWriter writer = getWriter(threadId, generation);
                 writer.trackPendingSegments(pending);
                 if (!ORDER_FLUSH) {
-                    return record.write(writer, store);
+                    return recordWriter.write(writer, store);
                 }
-                RecordId id = record.tryWrite(writer, store);
+                RecordId id = recordWriter.tryWrite(writer, store);
                 if (id != null) {
                     return id;
                 }
                 if (!referencesOtherBuffer(writer, writers.values())) {
-                    return record.write(writer, store);
+                    return recordWriter.write(writer, store);
                 }
             } finally {
                 lock.readLock().unlock();
@@ -227,7 +233,7 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
             try {
                 SegmentBufferWriter writer = getWriter(threadId, generation);
                 writer.trackPendingSegments(pending);
-                return writeAfterRollover(record, store, writer, writers::values);
+                return writeAfterRollover(recordWriter, store, writer, writers::values);
             } finally {
                 lock.writeLock().unlock();
             }
@@ -259,7 +265,7 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         }
     }
 
-    abstract RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
+    abstract RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter recordWriter, SegmentStore store,
                          @Nullable PendingSegmentTracker pending) throws IOException;
 
     private static boolean referencesOtherBuffer(SegmentBufferWriter writer, Collection<SegmentBufferWriter> writers) {
@@ -271,16 +277,16 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         return false;
     }
 
-    private static RecordId writeAfterRollover(RecordWriters.RecordWriter record, SegmentStore store,
+    private static RecordId writeAfterRollover(RecordWriters.RecordWriter recordWriter, SegmentStore store,
                                                SegmentBufferWriter writer,
                                                Supplier<Collection<SegmentBufferWriter>> writers) throws IOException {
         // Another flush may have made room while this writer waited for the exclusive lock.
-        RecordId id = record.tryWrite(writer, store);
+        RecordId id = recordWriter.tryWrite(writer, store);
         if (id != null) {
             return id;
         }
         flushInDependencyOrder(store, writers.get(), writer.pendingSegmentId());
-        return record.write(writer, store);
+        return recordWriter.write(writer, store);
     }
 
     private static class GlobalSegmentBufferWriterPool extends SegmentBufferWriterPool {
@@ -320,19 +326,19 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
         }
 
         @Override
-        RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter record, SegmentStore store,
+        RecordId writeRecord(GCGeneration generation, RecordWriters.RecordWriter recordWriter, SegmentStore store,
                          @Nullable PendingSegmentTracker pending) throws IOException {
             if (!ORDER_FLUSH) {
                 return requireNonNull(executeLocked(generation, writer -> {
                     writer.trackPendingSegments(pending);
-                    return record.write(writer, store);
+                    return recordWriter.write(writer, store);
                 }));
             }
             RecordId id = executeLocked(generation, writer -> {
                 writer.trackPendingSegments(pending);
-                RecordId result = record.tryWrite(writer, store);
+                RecordId result = recordWriter.tryWrite(writer, store);
                 if (result == null && !referencesOtherBuffer(writer, writers.values())) {
-                    return record.write(writer, store);
+                    return recordWriter.write(writer, store);
                 }
                 return result;
             });
@@ -343,7 +349,7 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
             try {
                 return requireNonNull(executeLocked(generation, writer -> {
                     writer.trackPendingSegments(pending);
-                    return writeAfterRollover(record, store, writer, writers::values);
+                    return writeAfterRollover(recordWriter, store, writer, writers::values);
                 }));
             } catch (UnrecoverableArchiveException e) {
                 writers.clear();

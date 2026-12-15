@@ -716,13 +716,7 @@ public class TarFiles implements Closeable {
      */
     private void internalNewWriter() throws IOException {
         checkArchiveFailure();
-        TarWriter newWriter;
-        try {
-            newWriter = writer.createNextGeneration();
-        } catch (UnrecoverableArchiveException e) {
-            archiveFailure = e;
-            throw e;
-        }
+        TarWriter newWriter = nextGeneration();
         if (newWriter == writer) {
             return;
         }
@@ -731,6 +725,15 @@ public class TarFiles implements Closeable {
         segmentCount.inc(getSegmentCount(reader));
         readerCount.inc();
         writer = newWriter;
+    }
+
+    private TarWriter nextGeneration() throws IOException {
+        try {
+            return writer.createNextGeneration();
+        } catch (UnrecoverableArchiveException e) {
+            archiveFailure = e;
+            throw e;
+        }
     }
 
     private void checkArchiveFailure() throws UnrecoverableArchiveException {
