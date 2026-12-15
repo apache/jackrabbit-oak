@@ -24,6 +24,8 @@ import java.io.OutputStream;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.util.Collection;
+import java.util.Iterator;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -39,6 +41,8 @@ import org.apache.jackrabbit.oak.spi.blob.data.DataIdentifier;
 import org.apache.jackrabbit.oak.spi.blob.data.DataRecord;
 import org.apache.jackrabbit.oak.spi.blob.data.DataStoreException;
 import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
+import org.apache.jackrabbit.oak.commons.collections.ListUtils;
+import org.apache.jackrabbit.oak.commons.collections.SetUtils;
 import org.apache.jackrabbit.oak.commons.concurrent.ExecutorCloser;
 import org.apache.jackrabbit.oak.commons.internal.concurrent.ExecutorUtils;
 import org.apache.jackrabbit.oak.commons.pio.Closer;
@@ -518,6 +522,37 @@ public class CachingDataStoreTest extends AbstractDataStoreCacheTest {
         assertTrue(IteratorUtils.contains(dataStore.getAllIdentifiers(), new DataIdentifier(id)));
 
         LOG.info("Finished getAllIdentifiers");
+    }
+
+    @Test
+    public void getAllIdentifiersDuringUploadHandoff() throws Exception {
+        CountDownLatch uploadsFinished = new CountDownLatch(1);
+        dataStore.backend = new TestMemoryBackend(backendRoot) {
+            @Override
+            public Iterator<DataIdentifier> getAllIdentifiers() throws DataStoreException {
+                // Capture the backend listing before releasing the staged uploads, as on an S3 first page.
+                Iterator<DataIdentifier> identifiers = ListUtils.toList(super.getAllIdentifiers()).iterator();
+                taskLatch.countDown();
+                try {
+                    assertTrue("Timed out waiting for staged uploads", uploadsFinished.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new DataStoreException(e);
+                }
+                return identifiers;
+            }
+        };
+
+        DataIdentifier first = dataStore.addRecord(randomStream(0, 4096)).getIdentifier();
+        DataIdentifier second = dataStore.addRecord(randomStream(1, 4096)).getIdentifier();
+        UploadStagingCache staging = dataStore.getCache().getStagingCache();
+        assertEquals(Set.of(first.toString(), second.toString()), SetUtils.toSet(staging.getAllIdentifiers()));
+
+        // The single upload worker runs this after both writes and their callbacks.
+        listeningExecutor.execute(uploadsFinished::countDown);
+        Iterator<DataIdentifier> identifiers = dataStore.getAllIdentifiers();
+        assertFalse(staging.getAllIdentifiers().hasNext());
+        assertEquals(Set.of(first, second), SetUtils.toSet(identifiers));
     }
 
     @Test
