@@ -1193,10 +1193,10 @@ public class S3Backend extends AbstractSharedBackend {
         });
 
         // The SDK's contents().iterator() would fetch the first page before staged IDs are read.
-        Iterable<S3Object> objects = IterableUtils.chainedIterable(
+        Iterable<S3Object> s3Objects = IterableUtils.chainedIterable(
                 IterableUtils.transform(prevObjectListing, ListObjectsV2Response::contents));
         return IterableUtils.transform(
-                IterableUtils.filter(objects, object -> !object.key().startsWith(META_KEY_PREFIX)),
+                IterableUtils.filter(s3Objects, s3Object -> !s3Object.key().startsWith(META_KEY_PREFIX)),
                 transformer).iterator();
     }
 
