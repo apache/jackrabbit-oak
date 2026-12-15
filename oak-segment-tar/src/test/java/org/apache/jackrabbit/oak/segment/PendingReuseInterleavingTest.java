@@ -173,8 +173,8 @@ class PendingReuseInterleavingTest {
     @Test
     void ownershipIsCheckedOnlyForStagedKeys() {
         PendingSegmentTracker tracker = new PendingSegmentTracker();
-        RecordId record = RecordId.NULL;
-        PendingSegmentTracker.SegmentWrites writes = tracker.segmentOpened(record.getSegmentId(), 0);
+        RecordId recordId = RecordId.NULL;
+        PendingSegmentTracker.SegmentWrites writes = tracker.segmentOpened(recordId.getSegmentId(), 0);
         AtomicInteger checks = new AtomicInteger();
         AtomicBoolean eligible = new AtomicBoolean();
         MapCache published = new MapCache();
@@ -183,17 +183,17 @@ class PendingReuseInterleavingTest {
                     checks.incrementAndGet();
                     return eligible.get();
                 });
-        cache.put("staged", record);
+        cache.put("staged", recordId);
 
         assertNull(cache.get("missing"));
         assertEquals(0, checks.get());
         assertNull(cache.get("staged"));
         assertEquals(1, checks.get());
         eligible.set(true);
-        assertEquals(record, cache.get("staged"));
+        assertEquals(recordId, cache.get("staged"));
         assertEquals(2, checks.get());
         tracker.segmentWritten(writes);
-        assertEquals(record, cache.get("staged"));
+        assertEquals(recordId, cache.get("staged"));
         assertEquals(2, checks.get());
         Reference.reachabilityFence(writes);
     }
