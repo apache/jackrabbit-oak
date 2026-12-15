@@ -71,6 +71,11 @@ final class RecordWriters {
             return writeRecordContent(id, writer);
         }
 
+        final RecordId tryWrite(SegmentBufferWriter writer, SegmentStore store) throws IOException {
+            RecordId id = writer.prepare(type, size, ids, store, false);
+            return id == null ? null : writeRecordContent(id, writer);
+        }
+
         protected abstract RecordId writeRecordContent(RecordId id,
                 SegmentBufferWriter writer);
     }

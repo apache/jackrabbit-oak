@@ -29,6 +29,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -39,6 +40,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Tests for Monitor and Monitor.Guard usage in SegmentBufferWriterPool.
@@ -230,8 +232,7 @@ public class SegmentBufferWriterPoolMonitorTest {
     }
 
     /**
-     * Tests interrupted flush operation.
-     * This verifies safeEnterWhen() properly handles InterruptedException.
+     * A flush interrupted while waiting for an active writer must fail and preserve the interrupt.
      */
     @Test
     public void testFlushWithInterruption() throws Exception {
@@ -255,12 +256,15 @@ public class SegmentBufferWriterPoolMonitorTest {
                 writerBorrowed.await(2, TimeUnit.SECONDS));
 
         // Start flush in separate thread and interrupt it
+        AtomicReference<IOException> failure = new AtomicReference<>();
+        AtomicBoolean interrupted = new AtomicBoolean();
         Thread flushThread = new Thread(() -> {
             try {
                 flushStarted.countDown();
                 pool.flush(store);
             } catch (IOException e) {
-                // Ignore
+                failure.set(e);
+                interrupted.set(Thread.currentThread().isInterrupted());
             }
         });
 
@@ -279,6 +283,9 @@ public class SegmentBufferWriterPoolMonitorTest {
         flushThread.join(1000);
         Assert.assertFalse("Flush thread should terminate after interrupt",
                 flushThread.isAlive());
+        Assert.assertTrue("Flush must report interruption as a failure",
+                failure.get() instanceof InterruptedIOException);
+        Assert.assertTrue("Flush must preserve the interrupt flag", interrupted.get());
     }
 
     /**

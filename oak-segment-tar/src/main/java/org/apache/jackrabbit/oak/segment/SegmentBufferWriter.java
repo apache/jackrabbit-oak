@@ -123,6 +123,10 @@ public class SegmentBufferWriter implements WriteOperationHandler {
     @Nullable
     private PendingSegmentTracker.SegmentWrites pendingWrites;
 
+    // Other writers only read the published ID, not the buffer or the ID's mutable state.
+    @SuppressWarnings("java:S3077")
+    private volatile SegmentId openSegmentId;
+
     /**
      * The number of bytes already written (or allocated). Counted from
      * the <em>end</em> of the buffer.
@@ -236,6 +240,7 @@ public class SegmentBufferWriter implements WriteOperationHandler {
             pendingWrites = pendingSegments.segmentOpened(id, generation);
         }
         segment = new Segment(id, buffer, recordNumbers, segmentReferences, metaInfo);
+        openSegmentId = id;
 
         statistics = new Statistics();
         statistics.id = segment.getSegmentId();
@@ -328,6 +333,19 @@ public class SegmentBufferWriter implements WriteOperationHandler {
         );
     }
 
+    boolean referencesOpenSegmentOf(SegmentBufferWriter other) {
+        SegmentId id = other.openSegmentId;
+        return id != null && segmentReferences.contains(id);
+    }
+
+    SegmentId pendingSegmentId() {
+        return dirty ? segment.getSegmentId() : null;
+    }
+
+    Iterable<SegmentId> pendingSegmentReferences() {
+        return segmentReferences;
+    }
+
     /**
      * Adds a segment header to the buffer and writes a segment to the segment
      * store. This is done automatically (called from prepare) when there is not
@@ -411,6 +429,12 @@ public class SegmentBufferWriter implements WriteOperationHandler {
      * @return a new record id
      */
     public RecordId prepare(RecordType type, int size, Collection<RecordId> ids, SegmentStore store) throws IOException {
+        return prepare(type, size, ids, store, true);
+    }
+
+    @Nullable
+    RecordId prepare(RecordType type, int size, Collection<RecordId> ids, SegmentStore store, boolean allowRollover)
+            throws IOException {
         checkArgument(size >= 0);
         requireNonNull(ids);
 
@@ -465,6 +489,9 @@ public class SegmentBufferWriter implements WriteOperationHandler {
 
         if (segmentSize > buffer.length) {
             if (dirty) {
+                if (!allowRollover) {
+                    return null;
+                }
                 LOG.debug("Flushing full segment {} (headerSize={}, recordSize={}, length={}, segmentSize={})",
                     segment.getSegmentId(), headerSize, recordSize, length, segmentSize);
                 flush(store);

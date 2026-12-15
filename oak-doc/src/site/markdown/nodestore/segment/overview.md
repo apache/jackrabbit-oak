@@ -98,6 +98,17 @@ size and weight, and count lookups satisfied from staging as hits. Where writer 
 tracking is enabled, the `access-count` and `miss-count` metrics report the final lookup
 outcome, including pending hits.
 
+### Writer buffer flush order
+
+Explicit writer-pool flushes append dependencies before dependents when both segments
+are still buffered in the same flush batch. Both the global and thread-specific writer pools
+also append dependencies still buffered in the same writer pool before a full segment rolls over,
+without flushing unrelated buffers.
+Neither ordering step can eliminate dependency cycles. Set
+`-Doak.segmentNodeStore.orderWriterPoolFlush=false` to disable dependency ordering.
+The global writer pool waits for active buffer writes to finish before it flushes and
+blocks new buffer writes until the flush completes, so a rollover cannot overtake the batch.
+
 ## <a name="garbage-collection"/> Garbage Collection
 
 Garbage Collection is the set of processes and techniques employed by Oak Segment Tar to eliminate unused persisted data, thus limiting the memory and disk footprint of the system.

@@ -63,7 +63,6 @@ import org.apache.jackrabbit.oak.commons.conditions.Validate;
 import org.apache.jackrabbit.oak.plugins.blob.BlobStoreBlob;
 import org.apache.jackrabbit.oak.plugins.memory.ModifiedNodeState;
 import org.apache.jackrabbit.oak.segment.RecordWriters.RecordWriter;
-import org.apache.jackrabbit.oak.segment.WriteOperationHandler.WriteOperation;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.apache.jackrabbit.oak.spi.blob.BlobStore;
 import org.apache.jackrabbit.oak.spi.state.DefaultNodeStateDiff;
@@ -243,11 +242,15 @@ public class DefaultSegmentWriter implements SegmentWriter {
             return nodeCache;
         }
 
-        private WriteOperation newWriteOperation(RecordWriter recordWriter) {
-            return writer -> {
-                writer.trackPendingSegments(cacheManager.pendingSegments());
+        private RecordId writeRecord(RecordWriter recordWriter) throws IOException {
+            PendingSegmentTracker pending = cacheManager.pendingSegments();
+            if (writeOperationHandler instanceof SegmentBufferWriterPool pool) {
+                return pool.writeRecord(gcGeneration, recordWriter, store, pending);
+            }
+            return writeOperationHandler.execute(gcGeneration, writer -> {
+                writer.trackPendingSegments(pending);
                 return recordWriter.write(writer, store);
-            };
+            });
         }
 
         private boolean shouldLog() {
@@ -315,10 +318,9 @@ public class DefaultSegmentWriter implements SegmentWriter {
                         if (value.equals(entry.getValue())) {
                             return base.getRecordId();
                         } else {
-                            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                                RecordWriters.newMapBranchWriter(
+                            return writeRecord(RecordWriters.newMapBranchWriter(
                                     entry.getHash(),
-                                    asList(entry.getKey(), value, base.getRecordId()))));
+                                    asList(entry.getKey(), value, base.getRecordId())));
                         }
                     }
                 }
@@ -352,8 +354,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
             checkIndex(size, MapRecord.MAX_SIZE);
             checkIndex(level, MapRecord.MAX_NUMBER_OF_LEVELS + 1);
             checkArgument(size != 0 || level == MapRecord.MAX_NUMBER_OF_LEVELS);
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newMapLeafWriter(level, entries)));
+            return writeRecord(RecordWriters.newMapLeafWriter(level, entries));
         }
 
         private RecordId writeMapBranch(int level, int size, MapRecord... buckets) throws IOException {
@@ -366,8 +367,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
                     bucketIds.add(buckets[i].getRecordId());
                 }
             }
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newMapBranchWriter(level, size, bitmap, bucketIds)));
+            return writeRecord(RecordWriters.newMapBranchWriter(level, size, bitmap, bucketIds));
         }
 
         private RecordId writeMapBucket(MapRecord base, Collection<MapEntry> entries, int level)
@@ -377,8 +377,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
                 if (base != null) {
                     return base.getRecordId();
                 } else if (level == 0) {
-                    return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                        RecordWriters.newMapLeafWriter()));
+                    return writeRecord(RecordWriters.newMapLeafWriter());
                 } else {
                     return null;
                 }
@@ -493,8 +492,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
 
         private RecordId writeListBucket(List<RecordId> bucket) throws IOException {
             checkArgument(bucket.size() > 1);
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newListBucketWriter(bucket)));
+            return writeRecord(RecordWriters.newListBucketWriter(bucket));
         }
 
         private List<List<MapEntry>> splitToBuckets(Collection<MapEntry> entries, int level) {
@@ -517,14 +515,12 @@ public class DefaultSegmentWriter implements SegmentWriter {
 
         private RecordId writeValueRecord(long length, RecordId blocks) throws IOException {
             long len = (length - Segment.MEDIUM_LIMIT) | (0x3L << 62);
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newValueWriter(blocks, len)));
+            return writeRecord(RecordWriters.newValueWriter(blocks, len));
         }
 
         private RecordId writeValueRecord(int length, byte... data) throws IOException {
             checkArgument(length < Segment.MEDIUM_LIMIT);
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newValueWriter(length, data)));
+            return writeRecord(RecordWriters.newValueWriter(length, data));
         }
 
         /**
@@ -630,12 +626,10 @@ public class DefaultSegmentWriter implements SegmentWriter {
             byte[] data = blobId.getBytes(StandardCharsets.UTF_8);
 
             if (data.length < Segment.BLOB_ID_SMALL_LIMIT) {
-                return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                    RecordWriters.newBlobIdWriter(data)));
+                return writeRecord(RecordWriters.newBlobIdWriter(data));
             } else {
                 RecordId refId = writeString(blobId);
-                return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                    RecordWriters.newBlobIdWriter(refId)));
+                return writeRecord(RecordWriters.newBlobIdWriter(refId));
             }
         }
 
@@ -643,8 +637,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
                 throws IOException {
             requireNonNull(bytes);
             checkFromToIndex(offset, offset + length, bytes.length);
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newBlockWriter(bytes, offset, length)));
+            return writeRecord(RecordWriters.newBlockWriter(bytes, offset, length));
         }
 
         private RecordId writeStream(@NotNull InputStream stream) throws IOException {
@@ -764,12 +757,10 @@ public class DefaultSegmentWriter implements SegmentWriter {
             if (!type.isArray()) {
                 return valueIds.iterator().next();
             } else if (count == 0) {
-                return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                    RecordWriters.newListWriter()));
+                return writeRecord(RecordWriters.newListWriter());
             } else {
                 RecordId lid = writeList(valueIds);
-                return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                    RecordWriters.newListWriter(count, lid)));
+                return writeRecord(RecordWriters.newListWriter(count, lid));
             }
         }
 
@@ -841,10 +832,9 @@ public class DefaultSegmentWriter implements SegmentWriter {
             Validate.checkState(propertyNames.length < (1 << 18));
             head |= propertyNames.length;
 
-            RecordId tid = writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                RecordWriters.newTemplateWriter(
+            RecordId tid = writeRecord(RecordWriters.newTemplateWriter(
                         ids, propertyNames, propertyTypes, head, primaryId, mixinIds,
-                        childNameId, propNamesId)));
+                        childNameId, propNamesId));
             cache.put(template, tid);
             return tid;
         }
@@ -968,8 +958,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
                 stableId = null;
             }
 
-            return writeOperationHandler.execute(gcGeneration, newWriteOperation(
-                newNodeStateWriter(stableId, ids)));
+            return writeRecord(newNodeStateWriter(stableId, ids));
         }
 
         @NotNull
