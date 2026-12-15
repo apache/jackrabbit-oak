@@ -87,6 +87,7 @@ import software.amazon.awssdk.services.s3.model.GetBucketAccelerateConfiguration
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ListPartsResponse;
 import software.amazon.awssdk.services.s3.model.MetadataDirective;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -1183,7 +1184,7 @@ public class S3Backend extends AbstractSharedBackend {
 
     private <T> Iterator<T> getAllRecords(Function<S3Object, T> transformer) {
 
-        final ListObjectsV2Iterable pages = s3Client.listObjectsV2Paginator(builder -> {
+        final ListObjectsV2Iterable prevObjectListing = s3Client.listObjectsV2Paginator(builder -> {
             builder.bucket(bucket);
             if (properties.containsKey(S3Constants.MAX_KEYS)) {
                 builder.maxKeys(Integer.valueOf(properties.getProperty(S3Constants.MAX_KEYS)));
@@ -1193,7 +1194,7 @@ public class S3Backend extends AbstractSharedBackend {
 
         // The SDK's contents().iterator() would fetch the first page before staged IDs are read.
         Iterable<S3Object> objects = IterableUtils.chainedIterable(
-                IterableUtils.transform(pages, page -> page.contents()));
+                IterableUtils.transform(prevObjectListing, ListObjectsV2Response::contents));
         return IterableUtils.transform(
                 IterableUtils.filter(objects, object -> !object.key().startsWith(META_KEY_PREFIX)),
                 transformer).iterator();
