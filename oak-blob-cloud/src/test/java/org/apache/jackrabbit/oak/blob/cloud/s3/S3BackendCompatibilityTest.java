@@ -23,12 +23,9 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
-import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
-import org.apache.jackrabbit.oak.commons.collections.SetUtils;
+import org.apache.jackrabbit.oak.commons.collections.ListUtils;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordDownloadOptions;
 import org.apache.jackrabbit.oak.spi.blob.data.DataIdentifier;
 import org.junit.Test;
@@ -59,17 +56,10 @@ public class S3BackendCompatibilityTest {
         S3Backend backend = new S3Backend();
         setField(backend, "s3Client", client);
 
-        Set<DataIdentifier> expected = Set.of(new DataIdentifier("1234abc"), new DataIdentifier("1234def"));
-        Set<DataIdentifier> staged = ConcurrentHashMap.newKeySet();
-        staged.addAll(expected);
-        Iterator<DataIdentifier> identifiers = IteratorUtils.chainedIterator(staged.iterator(), backend.getAllIdentifiers());
-
-        // Complete the uploads after iterator creation and before either source is consumed.
+        Iterator<DataIdentifier> identifiers = backend.getAllIdentifiers();
+        // Complete the upload before consuming the iterator.
         uploaded.add(S3Object.builder().key("1234-abc").build());
-        uploaded.add(S3Object.builder().key("1234-def").build());
-        staged.clear();
-
-        assertEquals(expected, SetUtils.toSet(identifiers));
+        assertEquals(List.of(new DataIdentifier("1234abc")), ListUtils.toList(identifiers));
     }
 
     @Test

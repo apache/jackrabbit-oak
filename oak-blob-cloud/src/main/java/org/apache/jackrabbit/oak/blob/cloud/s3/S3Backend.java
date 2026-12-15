@@ -52,7 +52,6 @@ import org.apache.jackrabbit.oak.spi.blob.data.DataRecord;
 import org.apache.jackrabbit.oak.spi.blob.data.DataStoreException;
 import org.apache.jackrabbit.oak.commons.PropertiesUtil;
 import org.apache.jackrabbit.oak.commons.collections.IterableUtils;
-import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
 import org.apache.jackrabbit.oak.commons.collections.MapUtils;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordDownloadOptions;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordUpload;
@@ -88,7 +87,6 @@ import software.amazon.awssdk.services.s3.model.GetBucketAccelerateConfiguration
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
-import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ListPartsResponse;
 import software.amazon.awssdk.services.s3.model.MetadataDirective;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -1185,7 +1183,7 @@ public class S3Backend extends AbstractSharedBackend {
 
     private <T> Iterator<T> getAllRecords(Function<S3Object, T> transformer) {
 
-        ListObjectsV2Iterable pages = s3Client.listObjectsV2Paginator(builder -> {
+        final ListObjectsV2Iterable pages = s3Client.listObjectsV2Paginator(builder -> {
             builder.bucket(bucket);
             if (properties.containsKey(S3Constants.MAX_KEYS)) {
                 builder.maxKeys(Integer.valueOf(properties.getProperty(S3Constants.MAX_KEYS)));
@@ -1195,9 +1193,10 @@ public class S3Backend extends AbstractSharedBackend {
 
         // The SDK's contents().iterator() would fetch the first page before staged IDs are read.
         Iterable<S3Object> objects = IterableUtils.chainedIterable(
-                IterableUtils.transform(pages, ListObjectsV2Response::contents));
-        return IteratorUtils.transform(IteratorUtils.filter(objects.iterator(),
-                s3Object -> !s3Object.key().startsWith(META_KEY_PREFIX)), transformer);
+                IterableUtils.transform(pages, page -> page.contents()));
+        return IterableUtils.transform(
+                IterableUtils.filter(objects, object -> !object.key().startsWith(META_KEY_PREFIX)),
+                transformer).iterator();
     }
 
     private static String addMetaKeyPrefix(String key) {
