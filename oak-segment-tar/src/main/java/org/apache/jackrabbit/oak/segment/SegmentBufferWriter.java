@@ -123,7 +123,8 @@ public class SegmentBufferWriter implements WriteOperationHandler {
     @Nullable
     private PendingSegmentTracker.SegmentWrites pendingWrites;
 
-    // Other writers may inspect the ID, but not the buffer; it advances only after a successful append.
+    // Other writers only read the published ID, not the buffer or the ID's mutable state.
+    @SuppressWarnings("java:S3077")
     private volatile SegmentId openSegmentId;
 
     /**
