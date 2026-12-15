@@ -17,6 +17,7 @@
  */
 package org.apache.jackrabbit.oak.blob.cloud.s3;
 
+import java.io.ByteArrayInputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URI;
@@ -27,23 +28,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.function.Consumer;
 
 import org.apache.jackrabbit.oak.commons.collections.ListUtils;
+import org.apache.jackrabbit.oak.commons.collections.SetUtils;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordDownloadOptions;
 import org.apache.jackrabbit.oak.spi.blob.data.DataIdentifier;
 import org.apache.jackrabbit.oak.spi.blob.data.DataRecord;
+import org.apache.jackrabbit.oak.stats.StatisticsProvider;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -51,18 +62,55 @@ import static org.junit.Assert.assertTrue;
  */
 public class S3BackendCompatibilityTest {
 
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
     @Test
     public void getAllIdentifiersDuringUploadHandoff() throws Exception {
         List<S3Object> uploaded = new ArrayList<>();
         S3Client client = Mockito.mock(S3Client.class);
         Mockito.when(client.listObjectsV2(Mockito.any(ListObjectsV2Request.class)))
                 .thenAnswer(request -> ListObjectsV2Response.builder().contents(List.copyOf(uploaded)).build());
-        S3Backend backend = createListingBackend(client);
+        S3Backend listingBackend = Mockito.spy(createListingBackend(client));
+        Mockito.doNothing().when(listingBackend).init();
+        Mockito.doNothing().when(listingBackend).close();
+        Mockito.doAnswer(call -> {
+            String id = call.getArgument(0).toString();
+            uploaded.add(S3Object.builder().key(id.substring(0, 4) + "-" + id.substring(4)).build());
+            return null;
+        }).when(listingBackend).write(Mockito.any(), Mockito.any());
 
-        Iterator<DataIdentifier> identifiers = backend.getAllIdentifiers();
-        // Complete the upload before consuming the iterator.
-        uploaded.add(S3Object.builder().key("1234-abc").build());
-        assertEquals(List.of(new DataIdentifier("1234abc")), ListUtils.toList(identifiers));
+        List<Runnable> pendingUploads = new ArrayList<>();
+        ExecutorService uploadExecutor = Mockito.mock(ExecutorService.class);
+        Mockito.doAnswer(call -> pendingUploads.add(call.getArgument(0))).when(uploadExecutor).execute(Mockito.any());
+        S3DataStore dataStore = new S3DataStore() {
+            {
+                executorService = uploadExecutor;
+            }
+
+            @Override
+            protected S3Backend createBackend() {
+                return listingBackend;
+            }
+        };
+        dataStore.setStatisticsProvider(StatisticsProvider.NOOP);
+        dataStore.init(folder.newFolder().getAbsolutePath());
+        try {
+            DataIdentifier first = dataStore.addRecord(new ByteArrayInputStream(new byte[] {1})).getIdentifier();
+            DataIdentifier second = dataStore.addRecord(new ByteArrayInputStream(new byte[] {2})).getIdentifier();
+            assertEquals(2, pendingUploads.size());
+
+            Iterator<DataIdentifier> identifiers = dataStore.getAllIdentifiers();
+            assertTrue(identifiers.hasNext());
+            Mockito.verify(client, Mockito.never()).listObjectsV2(Mockito.any(ListObjectsV2Request.class));
+
+            // Complete both uploads while the combined iterator is still on staging.
+            pendingUploads.forEach(Runnable::run);
+            assertEquals(Set.of(first, second), SetUtils.toSet(identifiers));
+            Mockito.verify(client).listObjectsV2(Mockito.any(ListObjectsV2Request.class));
+        } finally {
+            dataStore.close();
+        }
     }
 
     @Test
@@ -84,7 +132,9 @@ public class S3BackendCompatibilityTest {
             assertEquals(Integer.valueOf(2), request.maxKeys());
             String token = Objects.toString(request.continuationToken(), "");
             tokens.add(token);
-            return pages.get(token);
+            ListObjectsV2Response page = pages.get(token);
+            assertNotNull("Unexpected continuation token " + token, page);
+            return page;
         });
         S3Backend backend = createListingBackend(client);
 
@@ -97,12 +147,47 @@ public class S3BackendCompatibilityTest {
         assertEquals(List.of("", "empty", "last"), tokens);
 
         tokens.clear();
-        List<DataRecord> records = ListUtils.toList(backend.getAllRecords());
-        assertEquals(expected, records.stream().map(DataRecord::getIdentifier).toList());
-        assertEquals(11, records.get(0).getLength());
-        assertEquals(22, records.get(1).getLength());
-        assertEquals(modified.toEpochMilli(), records.get(1).getLastModified());
+        Iterator<DataRecord> records = backend.getAllRecords();
+        assertTrue(tokens.isEmpty());
+        DataRecord firstRecord = records.next();
+        assertEquals(List.of(""), tokens);
+        assertEquals(expected.get(0), firstRecord.getIdentifier());
+        assertEquals(11, firstRecord.getLength());
+        DataRecord secondRecord = records.next();
+        assertEquals(expected.get(1), secondRecord.getIdentifier());
+        assertEquals(22, secondRecord.getLength());
+        assertEquals(modified.toEpochMilli(), secondRecord.getLastModified());
+        assertFalse(records.hasNext());
         assertEquals(List.of("", "empty", "last"), tokens);
+    }
+
+    @Test
+    public void firstPageFailureSurfacesDuringIteration() throws Exception {
+        S3Exception failure = (S3Exception) S3Exception.builder().statusCode(503).build();
+        S3Client client = Mockito.mock(S3Client.class);
+        Mockito.when(client.listObjectsV2(Mockito.any(ListObjectsV2Request.class))).thenThrow(failure);
+        S3Backend backend = createListingBackend(client);
+
+        Iterator<DataIdentifier> identifiers = backend.getAllIdentifiers();
+        Iterator<DataRecord> records = backend.getAllRecords();
+        assertSame(failure, assertThrows(S3Exception.class, identifiers::hasNext));
+        assertSame(failure, assertThrows(S3Exception.class, records::hasNext));
+    }
+
+    @Test
+    public void laterPageFailureSurfacesAfterFirstPage() throws Exception {
+        S3Exception failure = (S3Exception) S3Exception.builder().statusCode(503).build();
+        S3Object first = S3Object.builder().key("1234-abc").build();
+        S3Client client = Mockito.mock(S3Client.class);
+        Mockito.when(client.listObjectsV2(Mockito.any(ListObjectsV2Request.class)))
+                .thenReturn(ListObjectsV2Response.builder().contents(first).isTruncated(true)
+                        .nextContinuationToken("next").build())
+                .thenThrow(failure);
+        S3Backend backend = createListingBackend(client);
+
+        Iterator<DataIdentifier> identifiers = backend.getAllIdentifiers();
+        assertEquals(new DataIdentifier("1234abc"), identifiers.next());
+        assertSame(failure, assertThrows(S3Exception.class, identifiers::hasNext));
     }
 
     @Test
@@ -191,6 +276,7 @@ public class S3BackendCompatibilityTest {
         backend.setBucket("listing-test");
         backend.setProperties(properties);
         setField(backend, "s3Client", client);
+        setField(backend, "s3ReqDecorator", new S3RequestDecorator(properties));
         return backend;
     }
 
