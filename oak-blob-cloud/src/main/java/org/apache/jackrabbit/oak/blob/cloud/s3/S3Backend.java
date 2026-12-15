@@ -51,7 +51,7 @@ import org.apache.jackrabbit.oak.spi.blob.data.DataIdentifier;
 import org.apache.jackrabbit.oak.spi.blob.data.DataRecord;
 import org.apache.jackrabbit.oak.spi.blob.data.DataStoreException;
 import org.apache.jackrabbit.oak.commons.PropertiesUtil;
-import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
+import org.apache.jackrabbit.oak.commons.collections.IterableUtils;
 import org.apache.jackrabbit.oak.commons.collections.MapUtils;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordDownloadOptions;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordUpload;
@@ -87,6 +87,7 @@ import software.amazon.awssdk.services.s3.model.GetBucketAccelerateConfiguration
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ListPartsResponse;
 import software.amazon.awssdk.services.s3.model.MetadataDirective;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -1191,9 +1192,12 @@ public class S3Backend extends AbstractSharedBackend {
             builder.build();
         });
 
-        return IteratorUtils.transform(IteratorUtils.filter(
-                prevObjectListing.contents().iterator(),
-                s3Object -> !s3Object.key().startsWith(META_KEY_PREFIX)), transformer);
+        // The SDK's contents().iterator() would fetch the first page before staged IDs are read.
+        Iterable<S3Object> s3Objects = IterableUtils.chainedIterable(
+                IterableUtils.transform(prevObjectListing, ListObjectsV2Response::contents));
+        return IterableUtils.transform(
+                IterableUtils.filter(s3Objects, s3Object -> !s3Object.key().startsWith(META_KEY_PREFIX)),
+                transformer).iterator();
     }
 
     private static String addMetaKeyPrefix(String key) {
