@@ -1166,8 +1166,10 @@ public class S3Backend extends AbstractSharedBackend {
             builder.build();
         });
 
-        return Iterators.transform(Iterators.filter(
-                prevObjectListing.contents().iterator(),
+        // The SDK's contents().iterator() would fetch the first page before staged IDs are read.
+        Iterator<S3Object> s3Objects = Iterators.concat(
+                Iterators.transform(prevObjectListing.iterator(), page -> page.contents().iterator()));
+        return Iterators.transform(Iterators.filter(s3Objects,
                 s3Object -> !s3Object.key().startsWith(META_KEY_PREFIX)), transformer);
     }
 
