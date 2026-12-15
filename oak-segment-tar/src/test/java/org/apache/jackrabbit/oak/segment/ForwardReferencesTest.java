@@ -97,7 +97,7 @@ class ForwardReferencesTest {
     }
 
     @Test
-    public void builderExceedingTheUpdateLimit() throws Exception {
+    void builderExceedingTheUpdateLimit() throws Exception {
         var store = new RecordingMemoryStore();
         var nodes = sharingCommitBuffer(() -> SegmentNodeStoreBuilders.builder(store).build());
         commit(nodes, root -> root.setChildNode("first"));

@@ -321,7 +321,7 @@ public class LockBasedScheduler implements Scheduler {
 
     private NodeState execute(Commit commit) throws CommitFailedException, InterruptedException {
         // only do the merge if there are some changes to commit
-        if (writeInCommitScope(commit::hasChanges)) {
+        if (Boolean.TRUE.equals(writeInCommitScope(commit::hasChanges))) {
             long start = System.nanoTime();
             
             int count = 0;
@@ -363,7 +363,7 @@ public class LockBasedScheduler implements Scheduler {
             CPCreator cpc = new CPCreator(name, lifetime, properties);
             if (commitSemaphore.tryAcquire(checkpointsLockWaitTime, TimeUnit.SECONDS)) {
                 try {
-                    if (writeInCommitScope(cpc::call)) {
+                    if (Boolean.TRUE.equals(writeInCommitScope(cpc::call))) {
                         return name;
                     }
                 } finally {

@@ -23,6 +23,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.jackrabbit.oak.segment.file.FileStoreBuilder.fileStoreBuilder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -40,15 +41,17 @@ import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SharedCommitBufferTest {
 
     @TempDir
     Path directory;
 
-    private static SegmentNodeStore sharedCommitBufferNodeStore(FileStore store) {
+    private static SegmentNodeStore nodeStore(FileStore store, boolean shareCommitBuffer) {
         String property = "oak.segmentNodeStore.shareCommitBuffer";
-        String previous = System.setProperty(property, "true");
+        String previous = System.setProperty(property, Boolean.toString(shareCommitBuffer));
         try {
             return SegmentNodeStoreBuilders.builder(store).build();
         } finally {
@@ -60,10 +63,11 @@ class SharedCommitBufferTest {
         }
     }
 
-    @Test
-    void commitsOnDifferentThreadsShareAnOpenSegment() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void commitBufferSharingAcrossThreadsRespectsOptOut(boolean shareCommitBuffer) throws Exception {
         try (FileStore store = fileStoreBuilder(directory.toFile()).build()) {
-            SegmentNodeStore nodes = sharedCommitBufferNodeStore(store);
+            SegmentNodeStore nodes = nodeStore(store, shareCommitBuffer);
             var first = nodes.getRoot().builder();
             first.setChildNode("first");
             nodes.merge(first, EmptyHook.INSTANCE, CommitInfo.EMPTY);
@@ -76,7 +80,12 @@ class SharedCommitBufferTest {
                     second.setChildNode("second");
                     return nodes.merge(second, EmptyHook.INSTANCE, CommitInfo.EMPTY);
                 }).get(10, SECONDS);
-                assertEquals(segment, store.getRevisions().getHead().getSegmentId());
+                var nextSegment = store.getRevisions().getHead().getSegmentId();
+                if (shareCommitBuffer) {
+                    assertEquals(segment, nextSegment);
+                } else {
+                    assertNotEquals(segment, nextSegment);
+                }
                 store.flush();
                 assertTrue(nodes.getRoot().hasChildNode("first"));
                 assertTrue(nodes.getRoot().hasChildNode("second"));
@@ -104,7 +113,7 @@ class SharedCommitBufferTest {
                 }
             }
         }).build()) {
-            SegmentNodeStore nodes = sharedCommitBufferNodeStore(store);
+            SegmentNodeStore nodes = nodeStore(store, true);
             var first = nodes.getRoot().builder();
             first.setChildNode("first");
             nodes.merge(first, EmptyHook.INSTANCE, CommitInfo.EMPTY);
