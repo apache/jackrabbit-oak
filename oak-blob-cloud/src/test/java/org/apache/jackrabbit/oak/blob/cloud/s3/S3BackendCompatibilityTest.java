@@ -20,21 +20,57 @@ package org.apache.jackrabbit.oak.blob.cloud.s3;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
+import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
+import org.apache.jackrabbit.oak.commons.collections.SetUtils;
 import org.apache.jackrabbit.oak.plugins.blob.datastore.directaccess.DataRecordDownloadOptions;
 import org.apache.jackrabbit.oak.spi.blob.data.DataIdentifier;
 import org.junit.Test;
+import org.mockito.Mockito;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.S3Object;
+import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
 /**
- * Compatibility tests for direct-download and upload cache configuration in
- * {@link S3Backend}. The assertions are intentionally behavior-based and do
- * not reference third-party cache types.
+ * Compatibility tests for listing and direct-access configuration in {@link S3Backend}.
  */
 public class S3BackendCompatibilityTest {
+
+    @Test
+    public void getAllIdentifiersDuringUploadHandoff() throws Exception {
+        List<S3Object> uploaded = new ArrayList<>();
+        S3Client client = Mockito.mock(S3Client.class);
+        Mockito.when(client.listObjectsV2Paginator(Mockito.<Consumer<ListObjectsV2Request.Builder>>any()))
+                .thenReturn(new ListObjectsV2Iterable(client, ListObjectsV2Request.builder().build()));
+        Mockito.when(client.listObjectsV2(Mockito.any(ListObjectsV2Request.class)))
+                .thenAnswer(request -> ListObjectsV2Response.builder().contents(List.copyOf(uploaded)).build());
+        S3Backend backend = new S3Backend();
+        setField(backend, "s3Client", client);
+
+        Set<DataIdentifier> expected = Set.of(new DataIdentifier("1234abc"), new DataIdentifier("1234def"));
+        Set<DataIdentifier> staged = ConcurrentHashMap.newKeySet();
+        staged.addAll(expected);
+        Iterator<DataIdentifier> identifiers = IteratorUtils.chainedIterator(staged.iterator(), backend.getAllIdentifiers());
+
+        // Complete the uploads after iterator creation and before either source is consumed.
+        uploaded.add(S3Object.builder().key("1234-abc").build());
+        uploaded.add(S3Object.builder().key("1234-def").build());
+        staged.clear();
+
+        assertEquals(expected, SetUtils.toSet(identifiers));
+    }
 
     @Test
     public void setHttpDownloadURIExpirySecondsUpdatesField() throws Exception {

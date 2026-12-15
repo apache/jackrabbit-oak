@@ -40,7 +40,6 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
-import org.apache.jackrabbit.oak.commons.collections.ListUtils;
 import org.apache.jackrabbit.oak.commons.time.Stopwatch;
 import org.apache.jackrabbit.oak.spi.blob.data.AbstractDataStore;
 import org.apache.jackrabbit.oak.spi.blob.data.DataIdentifier;
@@ -268,10 +267,8 @@ public abstract class AbstractSharedCachingDataStore extends AbstractDataStore
      */
     @Override
     public Iterator<DataIdentifier> getAllIdentifiers() throws DataStoreException {
-        // Keep IDs that leave staging while the backend takes its listing.
-        List<String> stagedIds = ListUtils.toList(cache.getStagingCache().getAllIdentifiers());
-        return IteratorUtils.chainedIterator(IteratorUtils.transform(stagedIds.iterator(), DataIdentifier::new),
-            backend.getAllIdentifiers());
+        return IteratorUtils.chainedIterator(IteratorUtils.transform(cache.getStagingCache().getAllIdentifiers(),
+            id -> new DataIdentifier(id)), backend.getAllIdentifiers());
     }
 
     @Override
