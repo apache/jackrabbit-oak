@@ -408,23 +408,28 @@ public abstract class AbstractDataStoreTest {
         Random random = randomGen;
         byte[] data = new byte[dataLength];
         random.nextBytes(data);
-        DataRecord rec = ds.addRecord(new ByteArrayInputStream(data));
+        DataRecord rec = addRecordForIdentifierListing(new ByteArrayInputStream(data));
         list.add(rec.getIdentifier());
 
         data = new byte[dataLength];
         random.nextBytes(data);
-        rec = ds.addRecord(new ByteArrayInputStream(data));
+        rec = addRecordForIdentifierListing(new ByteArrayInputStream(data));
         list.add(rec.getIdentifier());
 
         data = new byte[dataLength];
         random.nextBytes(data);
-        rec = ds.addRecord(new ByteArrayInputStream(data));
+        rec = addRecordForIdentifierListing(new ByteArrayInputStream(data));
         list.add(rec.getIdentifier());
 
         for (DataIdentifier dataIdentifier : SetUtils.toSet(ds.getAllIdentifiers())) {
             assertTrue("record found on list", list.remove(dataIdentifier));
         }
         Assert.assertEquals(0, list.size());
+    }
+
+    /** Lets fixtures with staged uploads persist records before listing their identifiers. */
+    protected DataRecord addRecordForIdentifierListing(InputStream data) throws DataStoreException {
+        return ds.addRecord(data);
     }
 
     /**

@@ -261,6 +261,11 @@ public class TestS3Ds extends AbstractDataStoreTest {
         assertRecord(data, getrec);
     }
 
+    @Override
+    protected DataRecord addRecordForIdentifierListing(InputStream data) throws DataStoreException {
+        return doSynchronousAddRecord(ds, data);
+    }
+
     protected DataRecord doSynchronousAddRecord(DataStore ds, InputStream in) throws DataStoreException {
         return ((S3DataStore)ds).addRecord(in, new BlobOptions().setUpload(BlobOptions.UploadType.SYNCHRONOUS));
     }
