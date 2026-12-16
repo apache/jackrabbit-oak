@@ -45,6 +45,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.api.CommitFailedException;
 import org.apache.jackrabbit.oak.segment.file.FileStore;
@@ -84,6 +85,33 @@ class ForwardReferencesTest {
     void tearDown() {
         first.shutdownNow();
         second.shutdownNow();
+    }
+
+    @Test
+    void alternatingCommitThreadsShareBufferByDefault() throws Exception {
+        var store = new RecordingMemoryStore();
+        var nodes = SegmentNodeStoreBuilders.builder(store).build();
+        alternateCommits(nodes);
+        store.getWriter().flush();
+        assertEquals(List.of(), store.forwardReferences());
+    }
+
+    @Test
+    void builderExceedingTheUpdateLimit() throws Exception {
+        var store = new RecordingMemoryStore();
+        var nodes = sharingCommitBuffer(() -> SegmentNodeStoreBuilders.builder(store).build());
+        commit(nodes, root -> root.setChildNode("first"));
+        first.submit(() -> {
+            NodeBuilder root = nodes.getRoot().builder();
+            NodeBuilder large = root.child("large");
+            // Exceeds update.limit (10,000), so the builder writes its records on this thread.
+            for (int i = 0; i <= 10_000; i++) {
+                large.setProperty("p" + i, i);
+            }
+            return nodes.merge(root, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+        }).get(30, SECONDS);
+        store.getWriter().flush();
+        assertEquals(List.of(), store.forwardReferences());
     }
 
     @Test
@@ -371,6 +399,31 @@ class ForwardReferencesTest {
             assertTrue(store.compactFull());
             store.flush();
             assertEquals(List.of(), forwardReferences(written, store.getSegmentIdProvider()));
+        }
+    }
+
+    // Each commit keeps the children added by the commits on the other thread, so the buffers reference each other.
+    private void alternateCommits(SegmentNodeStore nodes) throws Exception {
+        for (int i = 0; i < 4; i++) {
+            int value = i;
+            (i % 2 == 0 ? first : second).submit(() -> {
+                commit(nodes, root -> root.setChildNode("c" + value));
+                return null;
+            }).get(10, SECONDS);
+        }
+    }
+
+    private static SegmentNodeStore sharingCommitBuffer(Supplier<SegmentNodeStore> build) {
+        String property = "oak.segmentNodeStore.shareCommitBuffer";
+        String previous = System.setProperty(property, "true");
+        try {
+            return build.get();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previous);
+            }
         }
     }
 

@@ -98,7 +98,11 @@ size and weight, and count lookups satisfied from staging as hits. Where writer 
 tracking is enabled, the `access-count` and `miss-count` metrics report the final lookup
 outcome, including pending hits.
 
-### Writer buffer flush order
+### Writer buffer sharing and flush order
+
+Serialized commits and checkpoint writes share a segment buffer per GC generation in the
+global writer pool by default. Set `-Doak.segmentNodeStore.shareCommitBuffer=false` before
+creating the node store to opt out.
 
 Explicit writer-pool flushes append dependencies before dependents when both segments
 are still buffered in the same flush batch. Both the global and thread-specific writer pools

@@ -39,6 +39,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.segment.file.UnrecoverableArchiveException;
+import org.apache.jackrabbit.oak.segment.scheduler.LockBasedScheduler;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -318,7 +319,9 @@ public abstract class SegmentBufferWriterPool implements WriteOperationHandler {
                 throws IOException {
             flushLock.readLock().lock();
             try {
-                var key = new SimpleImmutableEntry<>(currentThread(), gcGeneration);
+                Object scope = LockBasedScheduler.getWriteScope();
+                // The scheduler semaphore serializes access to a commit-scoped buffer.
+                var key = new SimpleImmutableEntry<>(scope == null ? currentThread() : scope, gcGeneration);
                 return writeOperation.execute(writers.computeIfAbsent(key, k -> newWriter(gcGeneration)));
             } finally {
                 flushLock.readLock().unlock();
