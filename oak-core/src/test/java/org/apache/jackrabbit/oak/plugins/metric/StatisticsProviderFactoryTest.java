@@ -93,7 +93,7 @@ public class StatisticsProviderFactoryTest {
     }
 
     @Test
-    public void metricMode() throws Exception {
+    public void metricMode() {
         MockOsgi.activate(service, context.bundleContext(), Map.of("providerType", "METRIC"));
         try {
             assertTrue(context.getService(StatisticsProvider.class) instanceof MetricStatisticsProvider);
@@ -129,8 +129,10 @@ public class StatisticsProviderFactoryTest {
         try (URLClassLoader loader = createIsolatedLoader(excludedPackage)) {
             Object isolatedService = loader.loadClass(StatisticsProviderFactory.class.getName())
                     .getDeclaredConstructor().newInstance();
+            var bundleContext = context.bundleContext();
+            Map<String, Object> config = Map.of("providerType", "METRIC");
             Throwable failure = Assert.assertThrows(RuntimeException.class,
-                    () -> MockOsgi.activate(isolatedService, context.bundleContext(), Map.of("providerType", "METRIC")));
+                    () -> MockOsgi.activate(isolatedService, bundleContext, config));
             while (failure.getCause() != null) {
                 failure = failure.getCause();
             }
