@@ -27,6 +27,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.cache.AbstractCacheStats;
@@ -121,17 +122,20 @@ public abstract class SegmentCache {
     /**
      * Feature toggle name for {@link #FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED}: propagate L1 memoisation hits to the
      * segment L2 cache so frequency/recency used for eviction stay aligned with actual access.
-     * Disable at runtime via the OSGi Whiteboard when diagnosing behavior.
+     * Enable at runtime via the OSGi Whiteboard to include L1 hits in L2 eviction decisions.
      */
     public static final String FT_OAK_12214 = "FT_OAK-12214";
 
     /**
      * Whether L1 memoised hits are propagated to L2 so W-TinyLFU / LRU state matches actual access.
-     * Defaults to {@code true} as a <strong>bug-fix</strong> toggle (L2 was blind to L1); flip via
-     * the OSGi Whiteboard {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
-     * registered under {@link #FT_OAK_12214} for diagnosis or A/B runs.
+     * Defaults to {@code false} to avoid per-hit L2 lookup CPU contention (OAK-12577).
+     * Set {@code oak.segmentCache.propagateL1HitsToL2=true} before this class is initialised
+     * to enable propagation initially, or change it at runtime via the OSGi Whiteboard
+     * {@link org.apache.jackrabbit.oak.spi.toggle.FeatureToggle FeatureToggle}
+     * registered under {@link #FT_OAK_12214}.
      */
-    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED = new AtomicBoolean(true);
+    public static final AtomicBoolean FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED =
+            new AtomicBoolean(Boolean.getBoolean("oak.segmentCache.propagateL1HitsToL2"));
 
     private static class NonEmptyCache extends SegmentCache {
 
@@ -170,7 +174,10 @@ public abstract class SegmentCache {
          * clobbering a fresher, concurrently loaded segment.
          */
         private void onRemove(@NotNull SegmentId key, Segment value, @NotNull EvictionCause cause) {
-            stats.evictionCount.incrementAndGet();
+            boolean wasEvicted = (cause != EvictionCause.REPLACED && cause != EvictionCause.EXPLICIT);
+            if (wasEvicted) {
+                stats.evictionCount.incrementAndGet();
+            }
             if (value != null) {
                 stats.currentWeight.addAndGet(-segmentWeight(value));
                 key.compareAndUnload(value);
@@ -248,7 +255,7 @@ public abstract class SegmentCache {
 
         @Override
         public void recordHit(@NotNull SegmentId id) {
-            stats.hitCount.incrementAndGet();
+            stats.hitCount.increment();
             if (id.isDataSegmentId() && FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.get()) {
                 cache.getIfPresent(id);
             }
@@ -302,7 +309,7 @@ public abstract class SegmentCache {
 
         @Override
         public void recordHit(@NotNull SegmentId id) {
-            stats.hitCount.incrementAndGet();
+            stats.hitCount.increment();
         }
     }
 
@@ -333,7 +340,7 @@ public abstract class SegmentCache {
         final AtomicLong evictionCount = new AtomicLong();
 
         @NotNull
-        final AtomicLong hitCount = new AtomicLong();
+        final LongAdder hitCount = new LongAdder();
 
         @NotNull
         final AtomicLong missCount = new AtomicLong();
@@ -347,7 +354,7 @@ public abstract class SegmentCache {
         @Override
         protected CacheStatsSnapshot getCurrentStats() {
             return new CacheStatsSnapshot(
-                    hitCount.get(),
+                    hitCount.sum(),
                     missCount.get(),
                     loadSuccessCount.get(),
                     loadExceptionCount.get(),

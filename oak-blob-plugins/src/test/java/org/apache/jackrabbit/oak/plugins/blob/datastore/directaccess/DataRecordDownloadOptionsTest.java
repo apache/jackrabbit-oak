@@ -26,6 +26,7 @@ import org.apache.jackrabbit.oak.api.blob.BlobDownloadOptions;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.fail;
@@ -257,10 +258,30 @@ public class DataRecordDownloadOptionsTest {
     }
 
     @Test
+    public void testGetContentDispositionWithSupplementaryCharacterFilenames() {
+        // Each supplementary character is one unmappable code point, replaced by a single '?'
+        // {file name, expected ISO-8859-1 fallback, expected RFC 8187 encoded name}
+        String[][] cases = {
+                {"\uD859\uDFCC.jpg", "?.jpg", "%F0%A6%9F%8C.jpg"},
+                {"emoji-\uD83D\uDE00.png", "emoji-?.png", "emoji-%F0%9F%98%80.png"},
+                {"Uml\u00e4ut-\uD859\uDFCC-\uD83D\uDE00.txt", "Uml\u00e4ut-?-?.txt",
+                        "Uml%C3%A4ut-%F0%A6%9F%8C-%F0%9F%98%80.txt"}
+        };
+
+        for (String dispositionType : List.of(DISPOSITION_TYPE_INLINE, DISPOSITION_TYPE_ATTACHMENT)) {
+            for (String[] c : cases) {
+                String header = getOptions(null, null, c[0], dispositionType).getContentDispositionHeader();
+                assertFalse(header.contains("\u0000"));
+                assertEquals(dispositionType + "; filename=\"" + c[1] + "\"; filename*=UTF-8''" + c[2], header);
+            }
+        }
+    }
+
+    @Test
     public void testGetContentDispositionWithSpecialCharacterFilenames() {
         String umlautFilename = "Uml\u00e4utfile.jpg";
         String umlautFilename_ISO_8859_1 = new String(
-                StandardCharsets.ISO_8859_1.encode(umlautFilename).array(),
+                umlautFilename.getBytes(StandardCharsets.ISO_8859_1),
                 StandardCharsets.ISO_8859_1
         );
         List<String> filenames = List.of(
@@ -299,5 +320,18 @@ public class DataRecordDownloadOptionsTest {
                 );
             }
         }
+    }
+
+    // Verify signed UTF-8 bytes >= 0x80 mask to unsigned 0..255 and percent-encode as %XX (no %FF sign-extension)
+    @Test
+    public void testGetContentDispositionEncodesHighByteUtf8WithoutSignExtension() {
+        // '\u00ff' (ÿ) is in ISO-8859-1; '\u0178' (Ÿ) is outside ISO-8859-1 (-> '?'); '\u65e5' (日) is outside (-> '?')
+        String header = getOptions(null, null, "\u00ff-\u0178-\u65e5.txt", DISPOSITION_TYPE_ATTACHMENT)
+                .getContentDispositionHeader();
+        assertEquals(
+                "attachment; filename=\"\u00ff-?-?.txt\"; filename*=UTF-8''%C3%BF-%C5%B8-%E6%97%A5.txt",
+                header
+        );
+        assertFalse(header.contains("%FF"));
     }
 }

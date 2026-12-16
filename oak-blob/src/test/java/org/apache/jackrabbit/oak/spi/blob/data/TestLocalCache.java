@@ -22,18 +22,27 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.UnsynchronizedAppenderBase;
 
 import junit.framework.TestCase;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.concurrent.BasicThreadFactory;
+import org.junit.Assert;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -145,8 +154,7 @@ public class TestLocalCache extends TestCase {
     }
 
     /**
-     * Test to verify cache's purging if cache current size exceeds
-     * cachePurgeTrigFactor * size.
+     * Checks that a foreground write triggers LRU eviction after startup finishes.
      */
     public void testAutoPurge() {
         try {
@@ -155,6 +163,7 @@ public class TestLocalCache extends TestCase {
             pendingFiles.reset();
             LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400,
                 0.95, 0.70, pendingFiles);
+            cache.awaitInitialization(10, TimeUnit.SECONDS);
             Random random = new Random(12345);
             byte[] data = new byte[100];
             Map<String, byte[]> byteMap = new HashMap<String, byte[]>();
@@ -192,9 +201,7 @@ public class TestLocalCache extends TestCase {
             byteMap.put("a4", data);
             // storing a4 should purge cache
             cache.store("a4", new ByteArrayInputStream(byteMap.get("a4")));
-            do {
-                Thread.sleep(1000);
-            } while (cache.isInPurgeMode());
+            awaitPurge(cache);
 
             result = cache.getIfStored("a1");
             assertNull("a1 should be null", result);
@@ -317,6 +324,161 @@ public class TestLocalCache extends TestCase {
             LOG.error("error:", e);
             fail();
         }
+    }
+
+    /**
+     * Verifies that startup restoration preserves the eviction order set by foreground requests.
+     */
+    public void testStartupDoesNotChangeForegroundEvictionOrder() throws Exception {
+        Path directory = Path.of(cacheDirPath).toAbsolutePath();
+        Path first = Files.write(directory.resolve("a1"), new byte[100]);
+        try (StartupPause startup = new StartupPause(directory)) {
+            AsyncUploadCache uploads = new AsyncUploadCache();
+            uploads.init(tempDirPath, cacheDirPath, 100);
+            uploads.reset();
+            LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, uploads);
+            try {
+                startup.awaitSnapshot();
+                // Only a1 is in the snapshot. Set the live eviction order while startup is paused.
+                store(cache, "a1", 100);
+                store(cache, "a2", 100);
+                store(cache, "a3", 100);
+                FileTime original = FileTime.fromMillis(1577836800000L);
+                Files.setLastModifiedTime(first, original);
+                // The first read opens a3 on disk. Defer it until after purge.
+                try (InputStream cached = cache.getIfStored("a3")) {
+                    assertNotNull(cached);
+                    startup.release();
+                    cache.awaitInitialization(10, TimeUnit.SECONDS);
+                    FileTime afterStartup = Files.getLastModifiedTime(first);
+                    store(cache, "a4", 90);
+                    awaitPurge(cache);
+                    assertFalse("a1 was least recently used", Files.exists(first));
+                    assertFalse("a2 was next least recently used", Files.exists(directory.resolve("a2")));
+                    assertEquals(100, cached.readAllBytes().length);
+                    assertTrue(Files.exists(directory.resolve("a4")));
+                    assertEquals(original, afterStartup);
+                }
+            } finally {
+                // Release the startup thread before waiting, even if an assertion failed.
+                startup.release();
+                cache.awaitInitialization(10, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    public void testStartupReportsScanFailure() throws Exception {
+        Path missingDirectory = Path.of(cacheDirPath, "missing");
+        LocalCache cache = new LocalCache(missingDirectory.toString(), tempDirPath, 400, 0.95, 0.70, null);
+        ExecutionException failure = Assert.assertThrows(ExecutionException.class,
+                () -> cache.awaitInitialization(10, TimeUnit.SECONDS));
+        assertTrue(failure.getCause().getMessage().contains(missingDirectory.toString()));
+    }
+
+    /**
+     * Verifies that restoring the startup snapshot never waits for an active purge to release the cache lock.
+     */
+    public void testStartupSkipsRestoreWhilePurgeHoldsCacheLock() throws Exception {
+        Path directory = Path.of(cacheDirPath).toAbsolutePath();
+        Path cold = Files.write(directory.resolve("cold"), new byte[100]);
+        CountDownLatch purgeStarted = new CountDownLatch(1);
+        CountDownLatch resumePurge = new CountDownLatch(1);
+        AsyncUploadCache uploads = new AsyncUploadCache() {
+            @Override
+            public boolean hasEntry(String fileName, boolean touch) throws IOException {
+                if ("a1".equals(fileName)) {
+                    // Purge checks for pending uploads while holding the cache lock.
+                    purgeStarted.countDown();
+                    awaitRelease(resumePurge, 30);
+                }
+                return super.hasEntry(fileName, touch);
+            }
+        };
+        uploads.init(tempDirPath, cacheDirPath, 100);
+        uploads.reset();
+        try (StartupPause startup = new StartupPause(directory)) {
+            LocalCache cache = new LocalCache(cacheDirPath, tempDirPath, 400, 0.95, 0.70, uploads);
+            try {
+                startup.awaitSnapshot();
+                store(cache, "a1", 100);
+                store(cache, "a2", 100);
+                store(cache, "a3", 100);
+                store(cache, "a4", 90);
+                assertTrue("Purge did not reach the first entry", purgeStarted.await(10, TimeUnit.SECONDS));
+
+                startup.release();
+                cache.awaitInitialization(10, TimeUnit.SECONDS);
+                assertTrue("Startup must complete while purge is still paused", cache.isInPurgeMode());
+            } finally {
+                startup.release();
+                resumePurge.countDown();
+                cache.awaitInitialization(10, TimeUnit.SECONDS);
+                awaitPurge(cache);
+            }
+            Files.delete(cold);
+            assertNull("The skipped file must not be in the cache index", cache.getFileLength("cold"));
+        }
+    }
+
+    private static final class StartupPause extends UnsynchronizedAppenderBase<ILoggingEvent>
+            implements AutoCloseable {
+        private final CountDownLatch scanned = new CountDownLatch(1);
+        private final CountDownLatch resume = new CountDownLatch(1);
+        private final ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LocalCache.LOG;
+        private final String snapshotMessage;
+
+        private StartupPause(Path directory) {
+            // CacheBuildJob logs the directory after listing the files and before restoring them.
+            snapshotMessage = "directoryPath = " + directory.toString().replace('\\', '/');
+            start();
+            logger.addAppender(this);
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            if (snapshotMessage.equals(event.getFormattedMessage())) {
+                scanned.countDown();
+                awaitRelease(resume, 10);
+            }
+        }
+
+        private void awaitSnapshot() throws InterruptedException {
+            assertTrue("Startup did not take its directory snapshot", scanned.await(10, TimeUnit.SECONDS));
+        }
+
+        private void release() {
+            resume.countDown();
+        }
+
+        @Override
+        public void close() {
+            release();
+            logger.detachAppender(this);
+            stop();
+        }
+    }
+
+    private static void awaitRelease(CountDownLatch latch, long timeoutSeconds) {
+        try {
+            assertTrue("Paused cache worker was not released", latch.await(timeoutSeconds, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void store(LocalCache cache, String name, int size) throws IOException {
+        try (InputStream stream = cache.store(name, new ByteArrayInputStream(new byte[size]))) {
+            assertNotNull(stream);
+        }
+    }
+
+    private static void awaitPurge(LocalCache cache) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (cache.isInPurgeMode() && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(10);
+        }
+        assertFalse("Purge did not finish", cache.isInPurgeMode());
     }
 
     /**

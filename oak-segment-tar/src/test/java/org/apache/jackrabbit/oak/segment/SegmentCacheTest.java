@@ -24,13 +24,23 @@ import static org.apache.jackrabbit.oak.segment.SegmentStore.EMPTY_STORE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,8 +48,11 @@ import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 
 import org.apache.jackrabbit.oak.cache.AbstractCacheStats;
+import org.apache.jackrabbit.oak.cache.api.Cache;
+import org.apache.jackrabbit.oak.cache.api.CacheBuilder;
 import org.apache.jackrabbit.oak.cache.api.EvictionCause;
 import org.apache.jackrabbit.oak.segment.spi.RepositoryNotReachableException;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -51,9 +64,18 @@ import org.junit.Test;
  */
 public class SegmentCacheTest {
 
+    private boolean incomingOak12214Toggle;
+
+    /** Preserves the incoming state without overriding the production default. */
     @Before
-    public void resetOak12214Toggle() {
-        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(true);
+    public void saveOak12214Toggle() {
+        incomingOak12214Toggle = SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.get();
+    }
+
+    /** Restores the shared toggle so other tests retain their incoming configuration. */
+    @After
+    public void restoreOak12214Toggle() {
+        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(incomingOak12214Toggle);
     }
 
     private final SegmentCache cache = newSegmentCache(DEFAULT_SEGMENT_CACHE_MB);
@@ -203,12 +225,106 @@ public class SegmentCacheTest {
                 reloadedSegment1, id1.getSegment());
     }
 
+    @Test
+    public void onlyAutomaticRemovalsCountAsEvictions() throws ReflectiveOperationException {
+        AbstractCacheStats stats = cache.getCacheStats();
+        invokeOnRemove(cache, id1, segment1, EvictionCause.REPLACED);
+        invokeOnRemove(cache, id2, segment2, EvictionCause.EXPLICIT);
+        assertEquals(0, stats.getEvictionCount());
+
+        invokeOnRemove(cache, id1, segment1, EvictionCause.SIZE);
+        invokeOnRemove(cache, id2, segment2, EvictionCause.EXPIRED);
+        invokeOnRemove(cache, id3, segment3, EvictionCause.COLLECTED);
+        assertEquals(3, stats.getEvictionCount());
+    }
+
     private static void invokeOnRemove(SegmentCache cache, SegmentId key, Segment value, EvictionCause cause)
             throws ReflectiveOperationException {
         Method onRemove = cache.getClass()
                 .getDeclaredMethod("onRemove", SegmentId.class, Segment.class, EvictionCause.class);
         onRemove.setAccessible(true);
         onRemove.invoke(cache, key, value, cause);
+    }
+
+    /** Propagation can be toggled without affecting L1 hit accounting. */
+    @Test
+    public void l1HitsOnlyTouchL2WhenPropagationEnabled() throws ReflectiveOperationException {
+        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(false);
+        Cache<SegmentId, Segment> l2Cache = CacheBuilder.<SegmentId, Segment>newBuilder()
+                .maximumSize(1)
+                .recordStats()
+                .build();
+        Field cacheField = cache.getClass().getDeclaredField("cache");
+        cacheField.setAccessible(true);
+        cacheField.set(cache, l2Cache);
+        cache.putSegment(segment1);
+
+        assertSame(segment1, id1.getSegment());
+        assertEquals(1, cache.getCacheStats().getHitCount());
+        assertEquals(0, l2Cache.stats().requestCount());
+
+        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(true);
+        assertSame(segment1, id1.getSegment());
+        assertEquals(2, cache.getCacheStats().getHitCount());
+        assertEquals(1, l2Cache.stats().hitCount());
+
+        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(false);
+        assertSame(segment1, id1.getSegment());
+        assertEquals(3, cache.getCacheStats().getHitCount());
+        assertEquals(1, l2Cache.stats().requestCount());
+    }
+
+    /** The startup property controls the initial state without preventing runtime changes. */
+    @Test
+    public void systemPropertyInitialisesPropagationToggle() throws IOException, ReflectiveOperationException {
+        String property = "oak.segmentCache.propagateL1HitsToL2";
+        String previousValue = System.getProperty(property);
+        try {
+            System.clearProperty(property);
+            assertFalse(loadIsolatedPropagationToggle().get());
+
+            System.setProperty(property, "true");
+            AtomicBoolean toggle = loadIsolatedPropagationToggle();
+            assertTrue(toggle.get());
+            toggle.set(false);
+            assertFalse(toggle.get());
+
+            System.setProperty(property, "false");
+            toggle = loadIsolatedPropagationToggle();
+            assertFalse(toggle.get());
+            toggle.set(true);
+            assertTrue(toggle.get());
+        } finally {
+            if (previousValue == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, previousValue);
+            }
+        }
+    }
+
+    private static AtomicBoolean loadIsolatedPropagationToggle() throws IOException, ReflectiveOperationException {
+        String className = SegmentCache.class.getName();
+        URL location = SegmentCache.class.getProtectionDomain().getCodeSource().getLocation();
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {location}, SegmentCache.class.getClassLoader()) {
+            @Override
+            protected synchronized Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.equals(className) && !name.startsWith(className + "$")) {
+                    return super.loadClass(name, resolve);
+                }
+                Class<?> type = findLoadedClass(name);
+                if (type == null) {
+                    type = findClass(name);
+                }
+                if (resolve) {
+                    resolveClass(type);
+                }
+                return type;
+            }
+        }) {
+            Class<?> type = Class.forName(className, true, loader);
+            return (AtomicBoolean) type.getField("FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED").get(null);
+        }
     }
 
     /**
@@ -226,6 +342,7 @@ public class SegmentCacheTest {
      */
     @Test
     public void recordAccessKeepsHotSegmentInL2UnderPressure() throws ExecutionException {
+        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(true);
         // 1 MB cache; 15 × 64 KB = 983 KB fits, 16th entry forces an eviction.
         SegmentCache smallCache = newSegmentCache(1);
         SegmentId hotId = new SegmentId(EMPTY_STORE, 0xdeadL, 0xa000000000000001L, smallCache::recordHit);
@@ -277,7 +394,7 @@ public class SegmentCacheTest {
     @Test
     @Ignore
     public void hotSegmentEvictedWithoutL2Notification() throws ExecutionException {
-        SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(false);
+        boolean incomingToggle = SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.getAndSet(false);
         try {
             // 1 MB cache — same size as the positive test.
             SegmentCache smallCache = newSegmentCache(1);
@@ -330,7 +447,7 @@ public class SegmentCacheTest {
                 return reloaded.get();
             }, "hotId should have been evicted from L2 when notification is disabled");
         } finally {
-            SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(true);
+            SegmentCache.FT_OAK_12214_PROPAGATE_L1_HITS_TO_L2_ENABLED.set(incomingToggle);
         }
     }
 
@@ -368,7 +485,7 @@ public class SegmentCacheTest {
         assertEquals(0, stats.getEvictionCount());
 
         cache.clear();
-        awaitEviction(stats, 1);
+        awaitEviction(stats, 0); // explicit removals are not evictions
         assertEquals(0, stats.getElementCount());
         assertEquals(1, stats.getLoadCount());
         assertEquals(0, stats.estimateCurrentWeight());
@@ -443,6 +560,45 @@ public class SegmentCacheTest {
         assertEquals(0, stats.getMissCount());
         assertEquals(0, stats.getRequestCount());
         assertEquals(0, stats.getEvictionCount());
+    }
+
+    /**
+     * Preserves concurrent hit counts for both cache implementations and after stats reset.
+     */
+    @Test
+    public void concurrentHitCountsAreNotLost() throws Exception {
+        cache.putSegment(segment1);
+        SegmentCache emptyCache = newSegmentCache(0);
+        int hitsPerWorker = 100_000;
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        try (AutoCloseable cleanup = () -> {
+            workers.shutdownNow();
+            assertTrue("Hit-count workers did not terminate", workers.awaitTermination(10, TimeUnit.SECONDS));
+        }) {
+            List<Future<Void>> results = new ArrayList<>();
+            for (int worker = 0; worker < 4; worker++) {
+                results.add(workers.submit(() -> {
+                    for (int hit = 0; hit < hitsPerWorker && !Thread.currentThread().isInterrupted(); hit++) {
+                        id1.getSegment();
+                        emptyCache.recordHit(id1);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<Void> result : results) {
+                result.get(30, TimeUnit.SECONDS);
+            }
+            assertEquals(4L * hitsPerWorker, cache.getCacheStats().getHitCount());
+            assertEquals(4L * hitsPerWorker, emptyCache.getCacheStats().getHitCount());
+            cache.getCacheStats().resetStats();
+            emptyCache.getCacheStats().resetStats();
+            assertEquals(0, cache.getCacheStats().getHitCount());
+            assertEquals(0, emptyCache.getCacheStats().getHitCount());
+            id1.getSegment();
+            emptyCache.recordHit(id1);
+            assertEquals(1, cache.getCacheStats().getHitCount());
+            assertEquals(1, emptyCache.getCacheStats().getHitCount());
+        }
     }
 
     /** Waits until {@code id} is no longer memoised in L1 (eviction runs asynchronously). */
