@@ -36,7 +36,7 @@ class DefaultStandbyBlobReader implements StandbyBlobReader {
 
     @Override
     public InputStream readBlob(String blobId) {
-        if (store == null) {
+        if (store == null || !isAllowedBlobId(blobId)) {
             return null;
         }
 
@@ -51,7 +51,7 @@ class DefaultStandbyBlobReader implements StandbyBlobReader {
     
     @Override
     public long getBlobLength(String blobId) {
-        if (store == null) {
+        if (store == null || !isAllowedBlobId(blobId)) {
             return -1L;
         }
         
@@ -62,5 +62,16 @@ class DefaultStandbyBlobReader implements StandbyBlobReader {
         }
      
         return -1L;
+    }
+
+    /**
+     * The standby client uses the ID in its spool filename. Legacy file-backed stores
+     * also use the first three pairs of characters as directory names.
+     */
+    private static boolean isAllowedBlobId(String blobId) {
+        return blobId.indexOf('/') < 0 && blobId.indexOf('\\') < 0
+                && !blobId.startsWith("..", 0)
+                && !blobId.startsWith("..", 2)
+                && !blobId.startsWith("..", 4);
     }
 }
