@@ -74,6 +74,7 @@ public class LuceneDocumentMaker extends FulltextDocumentMaker<Document> {
     private static final String LOG_KEY_FOR_INPUT_STRING = "For input string";
     private static final String LOG_KEY_IGNORING_FACET_PROPERTY = "Ignoring facet property";
     private static final String LOG_KEY_IGNORING_LONG_FACET_PROPERTY = "Ignoring long facet property";
+    private static final String LOG_KEY_FUNCTION_CONVERSION = "Could not convert function value";
     private static final String LOG_KEY_UNKNOWN = "Unknown";
 
     private static final String ORDERED_CONVERT_WARN =
@@ -88,6 +89,10 @@ public class LuceneDocumentMaker extends FulltextDocumentMaker<Document> {
      */
     public static final String FT_OAK_12372 = "FT_OAK-12372";
     public static final AtomicBoolean FT_OAK_12372_DISABLE = new AtomicBoolean(false);
+
+    // Enabling this toggle restores indexing function values using their result type.
+    public static final String FT_OAK_12564 = "FT_OAK-12564";
+    public static final AtomicBoolean FT_OAK_12564_DISABLE = new AtomicBoolean(false);
 
     public LuceneDocumentMaker(IndexDefinition definition,
                                IndexDefinition.IndexingRule indexingRule,
@@ -135,27 +140,42 @@ public class LuceneDocumentMaker extends FulltextDocumentMaker<Document> {
 
     @Override
     protected void indexTypedProperty(Document doc, PropertyState property, String pname, PropertyDefinition pd, int i) {
-        int tag = property.getType().tag();
-
-        Field f;
-        if (tag == Type.LONG.tag()) {
-            f = new LongField(pname, property.getValue(Type.LONG, i), Field.Store.NO);
-        } else if (tag == Type.DATE.tag()) {
-            String date = property.getValue(Type.DATE, i);
-            f = new LongField(pname, FieldFactory.dateToLong(date), Field.Store.NO);
-        } else if (tag == Type.DOUBLE.tag()) {
-            f = new DoubleField(pname, property.getValue(Type.DOUBLE, i), Field.Store.NO);
-        } else if (tag == Type.BOOLEAN.tag()) {
-            f = new StringField(pname, property.getValue(Type.BOOLEAN, i).toString(), Field.Store.NO);
-        } else if (tag == Type.BINARY.tag()) {
-            // ignore - never call getValue(Type.STRING) on a binary (see OAK-12133)
-            f = null;
-        } else {
-            f = new StringField(pname, property.getValue(Type.STRING, i), Field.Store.NO);
+        if (property.getType().tag() == Type.BINARY.tag()) {
+            return;
         }
+        boolean convertFunction = pd.function != null && pd.isTypeDefined() && !FT_OAK_12564_DISABLE.get();
+        int tag = convertFunction ? pd.getType() : property.getType().tag();
 
-        if (f != null) {
-            doc.add(f);
+        try {
+            Field f;
+            if (tag == Type.LONG.tag()) {
+                f = new LongField(pname, property.getValue(Type.LONG, i), Field.Store.NO);
+            } else if (tag == Type.DATE.tag()) {
+                String date = property.getValue(Type.DATE, i);
+                f = new LongField(pname, FieldFactory.dateToLong(date), Field.Store.NO);
+            } else if (tag == Type.DOUBLE.tag()) {
+                f = new DoubleField(pname, property.getValue(Type.DOUBLE, i), Field.Store.NO);
+            } else if (tag == Type.BOOLEAN.tag()) {
+                f = new StringField(pname, property.getValue(Type.BOOLEAN, i).toString(), Field.Store.NO);
+            } else if (tag == Type.BINARY.tag()) {
+                // ignore - never call getValue(Type.STRING) on a binary (see OAK-12133)
+                f = null;
+            } else {
+                f = new StringField(pname, property.getValue(Type.STRING, i), Field.Store.NO);
+            }
+
+            if (f != null) {
+                doc.add(f);
+            }
+        } catch (RuntimeException e) {
+            if (!convertFunction) {
+                throw e;
+            }
+            if (!LOG_SILENCER.silence(LOG_KEY_FUNCTION_CONVERSION)) {
+                LOG.warn("[{}] Ignoring function value. Could not convert property {} of type {} to type {} for path {}. Error: {}",
+                        getIndexName(), pname, Type.fromTag(property.getType().tag(), false),
+                        Type.fromTag(tag, false), path, e.toString());
+            }
         }
     }
 
