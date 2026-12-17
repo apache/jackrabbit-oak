@@ -28,17 +28,12 @@ import joptsimple.OptionSet;
 import joptsimple.OptionSpec;
 import org.apache.jackrabbit.oak.run.commons.Command;
 import org.apache.jackrabbit.oak.segment.azure.tool.AzureCheck;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.apache.jackrabbit.oak.segment.tool.Check;
 
 class CheckCommand implements Command {
 
     @Override
     public void execute(String... args) throws Exception {
-        System.exit(run(args));
-    }
-
-    int run(String... args) throws Exception {
         OptionParser parser = new OptionParser();
         OptionSpec<Boolean> mmapArg = parser.accepts("mmap", "use memory mapping for the file store (default: true)")
             .withOptionalArg()
@@ -85,26 +80,18 @@ class CheckCommand implements Command {
                 .withRequiredArg()
                 .ofType(Integer.class)
                 .defaultsTo(50);
-        OptionSpec<String> persistentCacheType = parser.accepts("persistent-cache-type",
-                        "Azure disk cache type: legacy (default), sync or async")
-                .withRequiredArg()
-                .defaultsTo("legacy");
         OptionSet options = parser.parse(args);
 
         if (options.valuesOf(dir).isEmpty()) {
-            return usageError(parser, "Segment Store path not specified");
+            printUsageAndExit(parser, "Segment Store path not specified");
         }
 
         if (options.valuesOf(dir).size() > 1) {
-            return usageError(parser, "Too many Segment Store paths specified");
+            printUsageAndExit(parser, "Too many Segment Store paths specified");
         }
 
-        boolean azure = options.valueOf(dir).startsWith("az:");
-        if (options.has(persistentCacheType) && (!azure || !options.has(persistentCachePath))) {
-            return usageError(parser, "--persistent-cache-type requires an Azure store and --persistent-cache-path");
-        }
-
-        if (azure) {
+        int code;
+        if (options.valueOf(dir).startsWith("az:")) {
             AzureCheck.Builder builder = AzureCheck.builder()
                     .withPath(options.valueOf(dir))
                     .withDebugInterval(notify.value(options))
@@ -123,18 +110,11 @@ class CheckCommand implements Command {
             }
 
             if (options.has(persistentCachePath)) {
-                PersistentCacheType cacheType;
-                try {
-                    cacheType = PersistentCacheType.fromString(persistentCacheType.value(options));
-                } catch (IllegalArgumentException e) {
-                    return usageError(parser, "--persistent-cache-type must be legacy, sync or async");
-                }
                 builder.withPersistentCachePath(persistentCachePath.value(options));
                 builder.withPersistentCacheSizeGb(persistentCacheSizeGb.value(options));
-                builder.withPersistentCacheType(cacheType);
             }
 
-            return builder.build().run();
+            code = builder.build().run();
         } else {
             Check.Builder builder = Check.builder()
                     .withPath(new File(options.valueOf(dir)))
@@ -158,15 +138,19 @@ class CheckCommand implements Command {
                 builder.withRevisionsCount(options.valueOf(last) != null ? last.value(options) : 1);
             }
 
-            return builder.build().run();
+            code = builder.build().run();
         }
+
+        System.exit(code);
     }
 
-    private int usageError(OptionParser parser, String message) throws IOException {
-        System.err.println(message);
+    private void printUsageAndExit(OptionParser parser, String... messages) throws IOException {
+        for (String message : messages) {
+            System.err.println(message);
+        }
         System.err.println("usage: check path/to/segmentstore <options>");
         parser.printHelpOn(System.err);
-        return 1;
+        System.exit(1);
     }
 
     private static Set<String> toSet(OptionSet options, OptionSpec<String> option) {

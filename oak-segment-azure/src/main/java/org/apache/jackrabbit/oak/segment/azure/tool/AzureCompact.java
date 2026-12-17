@@ -20,6 +20,7 @@ import static org.apache.jackrabbit.oak.commons.conditions.Validate.checkArgumen
 import static java.util.Objects.requireNonNull;
 import static org.apache.jackrabbit.oak.segment.azure.tool.ToolUtils.createArchiveManager;
 import static org.apache.jackrabbit.oak.segment.azure.tool.ToolUtils.createAzurePersistence;
+import static org.apache.jackrabbit.oak.segment.azure.tool.ToolUtils.decorateWithCache;
 import static org.apache.jackrabbit.oak.segment.azure.tool.ToolUtils.newFileStore;
 import static org.apache.jackrabbit.oak.segment.azure.tool.ToolUtils.printableStopwatch;
 
@@ -27,7 +28,6 @@ import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.models.BlobItem;
 import com.azure.storage.blob.models.BlobListDetails;
 import com.azure.storage.blob.models.ListBlobsOptions;
-import org.apache.jackrabbit.oak.commons.pio.Closer;
 import org.apache.jackrabbit.oak.commons.time.Stopwatch;
 
 import org.apache.jackrabbit.oak.segment.SegmentCache;
@@ -36,23 +36,17 @@ import org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions.GCType;
 import org.apache.jackrabbit.oak.segment.compaction.SegmentGCOptions.CompactorType;
 import org.apache.jackrabbit.oak.segment.file.FileStore;
 import org.apache.jackrabbit.oak.segment.file.GCJournal;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.DiskCacheIOMonitor;
-import org.apache.jackrabbit.oak.segment.remote.persistentcache.PersistentCacheType;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCGeneration;
 import org.apache.jackrabbit.oak.segment.spi.persistence.GCJournalFile;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentArchiveManager;
 import org.apache.jackrabbit.oak.segment.spi.persistence.SegmentNodeStorePersistence;
-import org.apache.jackrabbit.oak.segment.spi.persistence.persistentcache.CachingPersistence;
-import org.apache.jackrabbit.oak.segment.spi.persistence.persistentcache.PersistentCache;
 import org.apache.jackrabbit.oak.segment.spi.persistence.split.SplitPersistence;
 import org.apache.jackrabbit.oak.segment.tool.Compact;
-import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 
@@ -98,8 +92,6 @@ public class AzureCompact {
         private String persistentCachePath;
 
         private Integer persistentCacheSizeGb;
-
-        private PersistentCacheType persistentCacheType = PersistentCacheType.LEGACY;
 
         private int garbageThresholdGb;
 
@@ -260,11 +252,6 @@ public class AzureCompact {
             return this;
         }
 
-        public Builder withPersistentCacheType(PersistentCacheType persistentCacheType) {
-            this.persistentCacheType = requireNonNull(persistentCacheType);
-            return this;
-        }
-
         /**
          * The minimum garbage size in GB for the compaction to run.
          * @param garbageThresholdGb
@@ -338,8 +325,6 @@ public class AzureCompact {
 
     private final Integer persistentCacheSizeGb;
 
-    private final PersistentCacheType persistentCacheType;
-
     private final int garbageThresholdGb;
 
     private final int garbageThresholdPercentage;
@@ -361,7 +346,6 @@ public class AzureCompact {
         this.concurrency = builder.concurrency;
         this.persistentCachePath = builder.persistentCachePath;
         this.persistentCacheSizeGb = builder.persistentCacheSizeGb;
-        this.persistentCacheType = builder.persistentCacheType;
         this.garbageThresholdGb = builder.garbageThresholdGb;
         this.garbageThresholdPercentage = builder.garbageThresholdPercentage;
         this.sourceBlobContainerClient = builder.sourceBlobContainerClient;
@@ -386,19 +370,10 @@ public class AzureCompact {
             rwPersistence = rwAzurePersistence;
         }
 
-        try (Closer closer = Closer.create()) {
-            if (persistentCachePath != null) {
-                PersistentCache cache = persistentCacheType.newCache(Path.of(persistentCachePath),
-                        Math.multiplyExact(persistentCacheSizeGb, 1024),
-                        new DiskCacheIOMonitor(StatisticsProvider.NOOP), closer);
-                roPersistence = new CachingPersistence(cache, roPersistence);
-            }
-            return compact(watch, roPersistence, rwPersistence, targetContainer);
+        if (persistentCachePath != null) {
+            roPersistence = decorateWithCache(roPersistence, persistentCachePath, persistentCacheSizeGb);
         }
-    }
 
-    private int compact(Stopwatch watch, SegmentNodeStorePersistence roPersistence,
-                        SegmentNodeStorePersistence rwPersistence, BlobContainerClient targetContainer) throws IOException {
         SegmentNodeStorePersistence splitPersistence = new SplitPersistence(roPersistence, rwPersistence);
 
         SegmentArchiveManager roArchiveManager = createArchiveManager(roPersistence);

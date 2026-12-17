@@ -37,8 +37,8 @@ import org.osgi.service.component.annotations.ConfigurationPolicy;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 
+import java.io.File;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Hashtable;
 
@@ -60,33 +60,20 @@ public class RemotePersistentCacheService {
     @Activate
     public void activate(ComponentContext context, Configuration config) throws IOException {
         osgiWhiteboard = new OsgiWhiteboard(context.getBundleContext());
-        try {
-            persistentCache = createPersistentCache(config);
-            if (persistentCache != null) {
-                registration = context.getBundleContext().registerService(PersistentCache.class, persistentCache, new Hashtable<>());
-            }
-        } catch (IOException | RuntimeException e) {
-            try {
-                closer.close();
-            } catch (IOException | RuntimeException closeFailure) {
-                e.addSuppressed(closeFailure);
-            }
-            persistentCache = null;
-            throw e;
+        persistentCache = createPersistentCache(config, closer);
+        if (persistentCache != null) {
+            registration = context.getBundleContext().registerService(PersistentCache.class, persistentCache, new Hashtable<String, Object>());
         }
     }
 
     @Deactivate
     public void deactivate() throws IOException {
-        try {
-            if (registration != null) {
-                registration.unregister();
-            }
-        } finally {
+        if (registration != null) {
+            registration.unregister();
             registration = null;
-            persistentCache = null;
-            closeQuietly(closer);
         }
+        closeQuietly(closer);
+        persistentCache = null;
     }
 
     protected void registerCloseable(final Registration registration) {
@@ -97,7 +84,7 @@ public class RemotePersistentCacheService {
         return WhiteboardUtils.registerMBean(osgiWhiteboard, clazz, bean, type, name);
     }
 
-    private PersistentCache createPersistentCache(Configuration configuration) throws IOException {
+    private PersistentCache createPersistentCache(Configuration configuration, Closer closer) {
 
         RoleStatisticsProvider roleStatisticsProvider = new RoleStatisticsProvider(statisticsProvider, "remote_persistence");
 
@@ -105,35 +92,29 @@ public class RemotePersistentCacheService {
         RedisCacheIOMonitor redisCacheIOMonitor = new RedisCacheIOMonitor(roleStatisticsProvider);
 
         if (configuration.diskCacheEnabled()) {
-            PersistentCacheType cacheType = PersistentCacheType.fromString(configuration.diskCacheType());
-            if (cacheType != PersistentCacheType.LEGACY && configuration.redisCacheEnabled()) {
-                throw new IllegalArgumentException("Redis caching can only be combined with diskCacheType=LEGACY");
-            }
-            PersistentCache diskCache = cacheType.newCache(Path.of(configuration.diskCacheDirectory()),
-                    configuration.diskCacheMaxSizeMB(), diskCacheIOMonitor, closer);
+            PersistentDiskCache persistentDiskCache = new PersistentDiskCache(new File(configuration.diskCacheDirectory()), configuration.diskCacheMaxSizeMB(), diskCacheIOMonitor);
+            closer.register(persistentDiskCache);
 
             // OAK-12212: expose the kill switch for the cacheSize-accounting
             // fix so it can be flipped at runtime via the Whiteboard.
-            if (cacheType == PersistentCacheType.LEGACY) {
-                registerCloseable(osgiWhiteboard.register(FeatureToggle.class,
-                        new FeatureToggle(PersistentDiskCache.FT_OAK_12212, PersistentDiskCache.FT_OAK_12212_SKIP_MISSING_FILE_CHECK),
-                        Collections.emptyMap()));
-            }
+            registerCloseable(osgiWhiteboard.register(FeatureToggle.class,
+                    new FeatureToggle(PersistentDiskCache.FT_OAK_12212, PersistentDiskCache.FT_OAK_12212_SKIP_MISSING_FILE_CHECK),
+                    Collections.emptyMap()));
 
-            CacheStatsMBean diskCacheStatsMBean = diskCache.getCacheStats();
+            CacheStatsMBean diskCacheStatsMBean = persistentDiskCache.getCacheStats();
             registerCloseable(registerMBean(CacheStatsMBean.class, diskCacheStatsMBean, CacheStats.TYPE, diskCacheStatsMBean.getName()));
 
             if (configuration.redisCacheEnabled()) {
                 PersistentRedisCache redisCache = new PersistentRedisCache(configuration.redisCacheHost(), configuration.redisCachePort(), configuration.redisCacheExpireSeconds(), configuration.redisSocketTimeout(), configuration.redisConnectionTimeout(),
                         configuration.redisMinConnections(), configuration.redisMaxConnections(), configuration.redisMaxTotalConnections(), configuration.redisDBIndex(), redisCacheIOMonitor);
-                ((PersistentDiskCache) diskCache).linkWith(redisCache);
+                persistentDiskCache.linkWith(redisCache);
                 closer.register(redisCache);
 
                 CacheStatsMBean redisCacheStatsMBean = redisCache.getCacheStats();
                 registerCloseable(registerMBean(CacheStatsMBean.class, redisCacheStatsMBean, CacheStats.TYPE, redisCacheStatsMBean.getName()));
             }
 
-            return diskCache;
+            return persistentDiskCache;
         } else if (configuration.redisCacheEnabled()) {
             PersistentRedisCache redisCache = new PersistentRedisCache(configuration.redisCacheHost(), configuration.redisCachePort(), configuration.redisCacheExpireSeconds(), configuration.redisSocketTimeout(), configuration.redisConnectionTimeout(),
                     configuration.redisMinConnections(), configuration.redisMaxConnections(), configuration.redisMaxTotalConnections(), configuration.redisDBIndex(), redisCacheIOMonitor);
