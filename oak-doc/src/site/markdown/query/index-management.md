@@ -19,6 +19,42 @@
 
 In Oak, indexes are managed using the JCR API.
 
+### Monitoring reindex progress
+
+Two numeric gauges are registered lazily through Oak's `StatisticsProvider` when
+the first monitored reindex starts, without index or lane labels:
+
+* `REINDEX_TRAVERSED_NODES`: the sum of nodes visited by active reindex traversals,
+  counting shared traversals only once.
+* `REINDEX_DURATION_MILLIS`: elapsed milliseconds of the longest-running active
+  traversal, measured using a monotonic clock.
+
+With `MetricStatisticsProvider`, each gauge exposes a numeric `Value` attribute on
+`org.apache.jackrabbit.oak:type=Metrics,name=<metric name>`, for collection by a
+Prometheus JMX exporter. Both values are also available as `ReindexTraversedNodes`
+and `ReindexDurationMillis` on the `IndexManager` JMX bean.
+
+Both gauges return zero when no reindex traversal is active, including after
+completion or failure. They cover new indexes and indexes rebuilt because
+`reindex=true`, not incremental indexing. The node count includes visited nodes
+that do not produce index entries, but excludes hidden nodes. Duration is
+calculated when the gauge is read, even if traversal is temporarily waiting.
+Gauges describe the stores registered with the same `StatisticsProvider` on the
+local cluster node; the `IndexManager` attributes remain repository-scoped.
+Registrations do not retain stores, and replacement stores can reuse the provider.
+Zero does not imply
+that index data has been committed or that no other cluster node is reindexing.
+
+Monitoring is disabled by default and does not require the index definition audit.
+Set the runtime feature toggle `FT_OAK-12568` to `true` to enable monitoring and
+lazy gauge registration. A missing or `false` toggle preserves legacy behavior.
+The toggle is registered on the Whiteboard and checked when each reindex traversal
+starts, not during setup. Enabling it later requires no restart. Switching it back
+to `false` stops monitoring subsequent traversals, but does not stop a traversal
+already running or remove gauges already registered.
+Ignored or deferred reindex requests only
+contribute if and when an actual reindex traversal starts.
+
 ## Index Management using Oak-Run
 `@since 1.6.0` 
 
