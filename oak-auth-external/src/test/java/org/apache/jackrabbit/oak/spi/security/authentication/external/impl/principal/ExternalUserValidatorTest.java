@@ -76,6 +76,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
@@ -483,8 +484,11 @@ public class ExternalUserValidatorTest extends ExternalLoginTestBase {
         assertFalse(extuser.isGroup());
         
         ((User) extuser).changePassword("something");
-        assertCommit();
-        assertEquals(!exceptionExpected(), root.getTree(externalUserPath).hasProperty(UserConstants.REP_PASSWORD));
+        CommitFailedException e = assertThrows(CommitFailedException.class, root::commit);
+        assertEquals(CommitFailedException.CONSTRAINT, e.getType());
+        assertEquals(78, e.getCode());
+        root.refresh();
+        assertFalse(root.getTree(externalUserPath).hasProperty(UserConstants.REP_PASSWORD));
     }
     
     @Test

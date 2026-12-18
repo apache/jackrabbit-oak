@@ -334,7 +334,7 @@ public class DefaultSyncHandlerTest extends ExternalLoginTestBase {
     @Test
     public void testSyncMembershipCaseMismatch() throws Exception {
         UserManager userManager = getUserManager(root);
-        User user = userManager.createUser("thirduser", "thirduser");
+        User user = userManager.createUser("thirduser", null);
         user.setProperty(REP_EXTERNAL_ID, getValueFactory().createValue("thirduser;test"));
         Group group = userManager.createGroup("thirdgroup");
         group.setProperty(REP_EXTERNAL_ID, getValueFactory().createValue("thirdgroup;test"));
