@@ -46,6 +46,18 @@ class HybridPropertyIndexUtil {
     static final String PROP_ASYNC_INDEXED_TO_TIME_AT_SWITCH = "asyncIndexedToTimeAtSwitch";
 
     /**
+     * Time (cleaner clock) at which the cleaner verified that an async indexing
+     * checkpoint taken at or after the bucket switch has completed
+     */
+    static final String PROP_COVERED_AT = "coveredAt";
+
+    /**
+     * Async lane lastIndexedTo timestamp of the completed cycle that first covered
+     * a switched out bucket, used to verify local IndexTracker catch-up
+     */
+    static final String PROP_COVERED_ASYNC_INDEXED_TO = "coveredAsyncIndexedTo";
+
+    /**
      * Creation time used for entries in unique property index. Instead of
      * storing the data as calendar it stores it as epoch time
      */

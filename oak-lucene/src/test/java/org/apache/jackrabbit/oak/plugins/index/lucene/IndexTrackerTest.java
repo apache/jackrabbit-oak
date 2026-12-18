@@ -20,6 +20,7 @@ package org.apache.jackrabbit.oak.plugins.index.lucene;
 
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.jackrabbit.oak.api.CommitFailedException;
 import org.apache.jackrabbit.oak.api.Type;
@@ -368,6 +369,36 @@ public class IndexTrackerTest {
         assertFalse(tracker.isIndexReady("/oak:index/lucene"));
         assertNotNull("A plain, immediate acquire must succeed - the index is fully built",
                 tracker.acquireIndexNode("/oak:index/lucene"));
+    }
+
+    @Test
+    public void refreshClosesIndicesBeforePublishingNewRoot() throws Exception {
+        NodeBuilder index = builder.child(INDEX_DEFINITIONS_NAME);
+        newLucenePropertyIndexDefinition(index, "lucene", Set.of("foo"), "async");
+
+        NodeState before = builder.getNodeState();
+        builder.setProperty("foo", "bar");
+        NodeState indexed1 = hook.processCommit(before, builder.getNodeState(), CommitInfo.EMPTY);
+
+        AtomicReference<NodeState> rootSeenDuringClose = new AtomicReference<>();
+        IndexTracker customTracker = new IndexTracker() {
+            @Override
+            public synchronized void close() {
+                rootSeenDuringClose.set(getRoot());
+                super.close();
+            }
+        };
+
+        customTracker.update(indexed1);
+        LuceneIndexNode node = customTracker.acquireIndexNode("/oak:index/lucene");
+        node.release();
+
+        NodeState nextRoot = indexed1.builder().setProperty("baz", "qux").getNodeState();
+        customTracker.refresh();
+        customTracker.update(nextRoot);
+
+        assertEquals(indexed1, rootSeenDuringClose.get());
+        assertEquals(nextRoot, customTracker.getRoot());
     }
 
     private NodeState corruptIndex(String indexPath) {
