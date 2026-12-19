@@ -269,6 +269,42 @@ public class NodeImpl<T extends NodeDelegate> extends ItemImpl<T> implements Jac
     @Override @NotNull
     public Node addNode(final String relPath, String primaryNodeTypeName)
             throws RepositoryException {
+        return addNodeWithUuid(relPath, primaryNodeTypeName, null);
+    }
+
+    /**
+     * Adds a node with the supplied UUID. The default primary type must inherit
+     * from {@code mix:referenceable}, and the UUID must not already be assigned
+     * in this workspace. A {@code null} UUID behaves like
+     * {@link #addNode(String)}.
+     *
+     * @param relPath path of the new node
+     * @param uuid UUID of the new node, or {@code null}
+     * @return the newly added node
+     * @throws RepositoryException if the node cannot be added
+     */
+    @NotNull
+    public Node addNodeWithUuid(@NotNull String relPath, @Nullable String uuid)
+            throws RepositoryException {
+        return addNodeWithUuid(relPath, null, uuid);
+    }
+
+    /**
+     * Adds a node with the supplied UUID. The primary type must inherit from
+     * {@code mix:referenceable}, and the UUID must not already be assigned in
+     * this workspace. A {@code null} UUID behaves like
+     * {@link #addNode(String, String)}.
+     *
+     * @param relPath path of the new node
+     * @param primaryNodeTypeName primary type, or {@code null} for the default
+     * @param uuid UUID of the new node, or {@code null}
+     * @return the newly added node
+     * @throws RepositoryException if the node cannot be added
+     */
+    @NotNull
+    public Node addNodeWithUuid(@NotNull final String relPath,
+            @Nullable String primaryNodeTypeName, @Nullable String uuid)
+            throws RepositoryException {
         final String oakPath;
 
         try {
@@ -319,9 +355,26 @@ public class NodeImpl<T extends NodeDelegate> extends ItemImpl<T> implements Jac
                     sessionContext.getAccessManager().checkPermissions(parent.getTree(), prop, Permissions.NODE_TYPE_MANAGEMENT);
                 }
 
+                if (uuid != null) {
+                    String typeName = oakTypeName;
+                    if (typeName == null) {
+                        Tree typeRoot = sessionDelegate.getRoot().getTree(NodeTypeConstants.NODE_TYPES_PATH);
+                        typeName = TreeUtil.getDefaultChildType(typeRoot, parent.getTree(), oakName);
+                    }
+                    if (typeName == null || !getNodeTypeManager().isNodeType(typeName, JcrConstants.MIX_REFERENCEABLE)) {
+                        throw new ConstraintViolationException("Primary type must inherit from mix:referenceable: " + typeName);
+                    }
+                    if (sessionDelegate.getIdManager().getTree(uuid) != null) {
+                        throw new ItemExistsException("A node with this UUID already exists: " + uuid);
+                    }
+                }
+
                 NodeDelegate added = parent.addChild(oakName, oakTypeName);
                 if (added == null) {
                     throw new ItemExistsException(format("Node [%s/%s] exists", getNodePath(),oakName));
+                }
+                if (uuid != null) {
+                    added.getTree().setProperty(JcrConstants.JCR_UUID, uuid);
                 }
                 return createNode(added, sessionContext);
             }
