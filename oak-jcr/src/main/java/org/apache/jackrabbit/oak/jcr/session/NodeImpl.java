@@ -78,6 +78,7 @@ import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.api.jmx.NodeCounterMBean;
 import org.apache.jackrabbit.oak.commons.LazyValue;
 import org.apache.jackrabbit.oak.commons.PathUtils;
+import org.apache.jackrabbit.oak.commons.UUIDUtils;
 import org.apache.jackrabbit.oak.commons.collections.IterableUtils;
 import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
 import org.apache.jackrabbit.oak.commons.collections.SetUtils;
@@ -356,6 +357,9 @@ public class NodeImpl<T extends NodeDelegate> extends ItemImpl<T> implements Jac
                 }
 
                 if (uuid != null) {
+                    if (!UUIDUtils.isValidUUID(uuid)) {
+                        throw new ConstraintViolationException("Invalid UUID: " + uuid);
+                    }
                     String typeName = oakTypeName;
                     if (typeName == null) {
                         Tree typeRoot = sessionDelegate.getRoot().getTree(NodeTypeConstants.NODE_TYPES_PATH);

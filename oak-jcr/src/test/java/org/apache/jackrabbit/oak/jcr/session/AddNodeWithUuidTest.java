@@ -133,6 +133,19 @@ public class AddNodeWithUuidTest extends AbstractRepositoryTest {
         assertUuid(replacement, uuid);
     }
 
+    @Test
+    public void rejectsUuidWithPathSuffix() throws Exception {
+        Session session = getAdminSession();
+        NodeImpl<?> root = root();
+        String uuidWithPath = UUID.randomUUID() + "/child";
+        assertFalse(session.hasPendingChanges());
+
+        assertThrows(ConstraintViolationException.class, () -> root.addNodeWithUuid("invalidUuid", "test:referenceable", uuidWithPath));
+
+        assertFalse(root.hasNode("invalidUuid"));
+        assertFalse(session.hasPendingChanges());
+    }
+
     private NodeImpl<?> root() throws RepositoryException {
         return (NodeImpl<?>) getAdminSession().getRootNode();
     }
