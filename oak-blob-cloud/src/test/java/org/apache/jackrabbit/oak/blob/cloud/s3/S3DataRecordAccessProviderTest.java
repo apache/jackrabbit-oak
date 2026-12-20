@@ -219,7 +219,7 @@ public class S3DataRecordAccessProviderTest extends AbstractDataRecordAccessProv
                 !isSSECustomerKeyEncryption());
         String umlautFilename = "Umläutfile.png";
         String umlautfilenameIso88591 = new String(
-                StandardCharsets.ISO_8859_1.encode(umlautFilename).array(),
+                umlautFilename.getBytes(StandardCharsets.ISO_8859_1),
                 StandardCharsets.ISO_8859_1
         );
         List<String> fileNames = List.of(

@@ -1250,6 +1250,16 @@ Indexing multi-valued properties is supported.
 Relative properties are supported (except for ".." and ".").
 Range conditions are supported ('>', '>=', '<=', '<').
 
+When a function property declares a `type` (for example `Date`), Lucene converts
+each function result to that type before indexing it for property restrictions.
+Values that cannot be converted are skipped with a warning. Without a declared
+type, function results keep their existing indexing behavior.
+
+The OAK-12564 fix is enabled by default. Enabling the `FT_OAK-12564` feature toggle
+restores the old behavior of indexing function results using their result type.
+Reindex affected indexes after applying the fix, or after changing this toggle:
+existing indexed values are not converted automatically.
+
 The functions path(), first(), and name() require Oak version 1.42.0 or newer.
 
 `@since Oak 2.7`
@@ -1278,8 +1288,8 @@ if(...). For example, `coalesce([lastName], 'unknown')` returns the value of
 "lastName", or the literal "unknown" if "lastName" does not exist. This works both in a
 function-based index definition and directly in a query, in either SQL-2 or XPath.
 
-There is currently no way to cast a function's result (or a property) to a different
-data type within a function-based index definition.
+The function expression itself does not support a cast operation. Use the property
+definition's `type` to control the indexed type instead.
 
 ### <a name="dynamic-boost"></a>Dynamic Boost
 

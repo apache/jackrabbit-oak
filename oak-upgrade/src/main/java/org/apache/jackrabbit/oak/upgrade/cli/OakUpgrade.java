@@ -18,16 +18,10 @@ package org.apache.jackrabbit.oak.upgrade.cli;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.ServiceLoader;
-
-import javax.jcr.RepositoryException;
 
 import joptsimple.OptionSet;
 
-import org.apache.jackrabbit.oak.commons.collections.ListUtils;
 import org.apache.jackrabbit.oak.commons.pio.Closer;
-import org.apache.jackrabbit.oak.spi.lifecycle.CompositeInitializer;
-import org.apache.jackrabbit.oak.spi.lifecycle.RepositoryInitializer;
 import org.apache.jackrabbit.oak.upgrade.cli.parser.CliArgumentException;
 import org.apache.jackrabbit.oak.upgrade.cli.parser.DatastoreArguments;
 import org.apache.jackrabbit.oak.upgrade.cli.parser.MigrationCliArguments;
@@ -38,8 +32,9 @@ import org.apache.jackrabbit.oak.upgrade.cli.parser.StoreArguments;
 public class OakUpgrade {
 
     public static void main(String... args) throws IOException {
-        OptionSet options = OptionParserFactory.create().parse(args);
         try {
+            OptionSet options = OptionParserFactory.create().parse(args);
+            warnAboutRetiredOptions(options);
             MigrationCliArguments cliArguments = new MigrationCliArguments(options);
             if (cliArguments.hasOption(OptionParserFactory.HELP) || cliArguments.getArguments().isEmpty()) {
                 CliUtils.displayUsage();
@@ -72,11 +67,7 @@ public class OakUpgrade {
         CliUtils.handleSigInt(closer);
         MigrationFactory factory = new MigrationFactory(options, stores, datastores, closer);
         try {
-            if (stores.getSrcStore().isJcr2()) {
-                upgrade(factory);
-            } else {
-                sidegrade(factory);
-            }
+            factory.createSidegrade().copy();
         } catch (Throwable t) {
             throw closer.rethrow(t);
         } finally {
@@ -84,18 +75,17 @@ public class OakUpgrade {
         }
     }
 
-    private static void upgrade(MigrationFactory migrationFactory) throws IOException, RepositoryException, CliArgumentException {
-        migrationFactory.createUpgrade().copy(createCompositeInitializer());
-    }
-
-    private static void sidegrade(MigrationFactory migrationFactory) throws IOException, RepositoryException, CliArgumentException {
-        migrationFactory.createSidegrade().copy();
-    }
-
-    private static RepositoryInitializer createCompositeInitializer() {
-        ServiceLoader<RepositoryInitializer> loader = ServiceLoader.load(RepositoryInitializer.class);
-        List<RepositoryInitializer> initializers = ListUtils.toList(loader.iterator());
-        return new CompositeInitializer(initializers);
+    /** Warn only about parsed flags, not option values or paths. */
+    private static void warnAboutRetiredOptions(OptionSet options) {
+        List<String> ignored = OptionParserFactory.RETIRED_CLASSIC_OPTIONS.stream()
+                .filter(options::has)
+                .map(option -> "--" + option)
+                .toList();
+        if (!ignored.isEmpty()) {
+            System.err.printf("Warning: ignoring retired Jackrabbit Classic options: %s.%n"
+                    + "Remove them from Oak-to-Oak sidegrade commands. For Jackrabbit Classic migration, "
+                    + "download oak-upgrade from Oak 2.8.0: %s%n", String.join(", ", ignored), CliUtils.CLASSIC_UPGRADE_JAR_URL);
+        }
     }
 
 }

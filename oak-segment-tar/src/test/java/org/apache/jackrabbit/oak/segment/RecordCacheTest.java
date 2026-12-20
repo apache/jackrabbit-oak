@@ -57,6 +57,7 @@ public class RecordCacheTest {
         assertNull(cache.get("any"));
 
         cache.put("key", (newRecordId(idProvider, rnd)));
+        cache.cleanUp();
         assertNull(cache.get("key"));
     }
 
@@ -145,9 +146,11 @@ public class RecordCacheTest {
         RecordCache<String> cache = newRecordCache(1);
 
         cache.put("key-0", newRecordId(idProvider, rnd));
-        // Evicts "key-0": the weigher is a no-op (weight 1 per entry), so only one entry survives.
         cache.put("key-1", newRecordId(idProvider, rnd));
 
+        // Drain pending evictions. The removal callback can still run asynchronously.
+        cache.cleanUp();
+        assertEquals(1, cache.size());
         awaitWeight(cache, 1);
     }
 

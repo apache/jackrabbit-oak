@@ -23,6 +23,7 @@ import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.plugins.index.lucene.util.LuceneIndexDefinitionBuilder;
 import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
 import org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants;
+import org.apache.jackrabbit.oak.plugins.index.search.util.FunctionIndexProcessor;
 import org.apache.jackrabbit.oak.plugins.memory.ArrayBasedBlob;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
@@ -48,6 +49,91 @@ import static org.junit.Assert.assertTrue;
 
 public class LuceneDocumentMakerTest {
     private final NodeState root = INITIAL_CONTENT;
+    private static final String COALESCE = "coalesce([foo], [bar])";
+    private static final String COALESCE_FIELD = FunctionIndexProcessor.convertToPolishNotation(COALESCE);
+
+    @Test
+    public void functionValuesUseDeclaredType() throws Exception {
+        NodeBuilder test = EMPTY_NODE.builder();
+        test.setProperty("foo", "42");
+        assertEquals(42L, functionDocument(COALESCE, "Long", test)
+                .getField(COALESCE_FIELD).numericValue());
+        assertEquals(42.0, functionDocument(COALESCE, "Double", test)
+                .getField(COALESCE_FIELD).numericValue());
+
+        test.setProperty("foo", "true");
+        assertEquals("true", functionDocument(COALESCE, "Boolean", test).get(COALESCE_FIELD));
+        String length = "length([foo])";
+        assertEquals("4", functionDocument(length, "String", test)
+                .get(FunctionIndexProcessor.convertToPolishNotation(length)));
+    }
+
+    @Test
+    public void invalidFunctionValuesAreSkippedIndividually() throws Exception {
+        NodeBuilder test = EMPTY_NODE.builder();
+        String date = "2026-02-01T00:00:00.000Z";
+        test.setProperty("foo", List.of("not-a-date", date), Type.STRINGS);
+        Document doc = functionDocument(COALESCE, "Date", test);
+        assertEquals(1, doc.getFields(COALESCE_FIELD).length);
+        assertEquals(FieldFactory.dateToLong(date), doc.getField(COALESCE_FIELD).numericValue());
+
+        test.setProperty("foo", List.of("not-a-number", "42"), Type.STRINGS);
+        doc = functionDocument(COALESCE, "Long", test);
+        assertEquals(1, doc.getFields(COALESCE_FIELD).length);
+        assertEquals(42L, doc.getField(COALESCE_FIELD).numericValue());
+    }
+
+    @Test
+    public void binaryFunctionValuesAreNotReadAsStrings() throws Exception {
+        NodeBuilder test = EMPTY_NODE.builder();
+        test.setProperty("foo", new UnreadableBlob() {
+            @Override
+            public @NotNull InputStream getNewStream() {
+                throw new AssertionError("Binary function result must not be read as a string");
+            }
+        });
+        String function = "if(exists([foo]), [foo], null)";
+        Document doc = functionDocument(function, "String", test);
+        assertNull(doc.getField(FunctionIndexProcessor.convertToPolishNotation(function)));
+    }
+
+    @Test
+    public void functionWithoutDeclaredTypeKeepsResultType() throws Exception {
+        NodeBuilder test = EMPTY_NODE.builder();
+        test.setProperty("foo", "four");
+        String length = "length([foo])";
+        assertEquals(4L, functionDocument(length, null, test)
+                .getField(FunctionIndexProcessor.convertToPolishNotation(length)).numericValue());
+    }
+
+    @Test
+    public void functionTypeConversionCanBeDisabled() throws Exception {
+        NodeBuilder test = EMPTY_NODE.builder();
+        String date = "2026-02-01T00:00:00.000Z";
+        test.setProperty("foo", date, Type.DATE);
+        boolean original = LuceneDocumentMaker.FT_OAK_12564_DISABLE.get();
+        try {
+            LuceneDocumentMaker.FT_OAK_12564_DISABLE.set(false);
+            assertEquals(FieldFactory.dateToLong(date),
+                    functionDocument(COALESCE, "Date", test).getField(COALESCE_FIELD).numericValue());
+            LuceneDocumentMaker.FT_OAK_12564_DISABLE.set(true);
+            assertEquals(date, functionDocument(COALESCE, "Date", test).get(COALESCE_FIELD));
+        } finally {
+            LuceneDocumentMaker.FT_OAK_12564_DISABLE.set(original);
+        }
+    }
+
+    private Document functionDocument(String function, String type, NodeBuilder test) throws IOException {
+        LuceneIndexDefinitionBuilder builder = new LuceneIndexDefinitionBuilder();
+        var property = builder.indexRule("nt:base").property("function", null).function(function).propertyIndex();
+        if (type != null) {
+            property.type(type);
+        }
+        LuceneIndexDefinition defn = LuceneIndexDefinition.newLuceneBuilder(root, builder.build(), "/foo").build();
+        LuceneDocumentMaker docMaker = new LuceneDocumentMaker(defn,
+                defn.getApplicableIndexingRule("nt:base"), "/x");
+        return docMaker.makeDocument(test.getNodeState());
+    }
 
     @Test
     public void excludeSingleProperty() throws Exception {

@@ -55,6 +55,7 @@ import org.apache.jackrabbit.oak.spi.mount.MountInfoProvider;
 import org.apache.jackrabbit.oak.spi.mount.Mounts;
 import org.apache.jackrabbit.oak.spi.query.QueryIndexProvider;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import org.apache.jackrabbit.oak.spi.toggle.FeatureToggle;
 import org.apache.jackrabbit.oak.spi.whiteboard.Whiteboard;
 import org.apache.jackrabbit.oak.spi.whiteboard.WhiteboardUtils;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
@@ -153,6 +154,25 @@ public class LuceneIndexProviderServiceTest {
 
         IndexTracker tracker = (IndexTracker) FieldUtils.readDeclaredField(service, "tracker", true);
         assertNotNull(tracker.getAsyncIndexInfoService());
+    }
+
+    @Test
+    public void functionTypeConversionToggle() {
+        MockOsgi.activate(service, context.bundleContext(), getDefaultConfig());
+        FeatureToggle toggle = WhiteboardUtils.getServices(wb, FeatureToggle.class,
+                feature -> LuceneDocumentMaker.FT_OAK_12564.equals(feature.getName())).get(0);
+        boolean original = toggle.isEnabled();
+        try {
+            toggle.setEnabled(true);
+            assertTrue(LuceneDocumentMaker.FT_OAK_12564_DISABLE.get());
+            toggle.setEnabled(false);
+            assertFalse(LuceneDocumentMaker.FT_OAK_12564_DISABLE.get());
+        } finally {
+            toggle.setEnabled(original);
+            MockOsgi.deactivate(service, context.bundleContext());
+        }
+        assertTrue(WhiteboardUtils.getServices(wb, FeatureToggle.class,
+                feature -> LuceneDocumentMaker.FT_OAK_12564.equals(feature.getName())).isEmpty());
     }
 
     @Test

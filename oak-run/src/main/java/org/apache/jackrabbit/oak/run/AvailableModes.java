@@ -76,7 +76,6 @@ public final class AvailableModes {
         builder.put(ThreadDumpCommand.THREADDUMP, new ThreadDumpCommand());
         builder.put("tika", new TikaCommand());
         builder.put("unlockupgrade", new UnlockUpgradeCommand());
-        builder.put("upgrade", new UpgradeCommand());
         builder.put("search-nodes", new SearchNodesCommand());
         builder.put("segment-copy", new SegmentCopyCommand());
         builder.put("server", new ServerCommand());

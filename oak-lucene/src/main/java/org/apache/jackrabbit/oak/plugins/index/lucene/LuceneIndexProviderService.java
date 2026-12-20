@@ -400,6 +400,9 @@ public class LuceneIndexProviderService {
                 new FeatureToggle(LuceneDocumentMaker.FT_OAK_12372, LuceneDocumentMaker.FT_OAK_12372_DISABLE),
                 emptyMap()));
         oakRegs.add(whiteboard.register(FeatureToggle.class,
+                new FeatureToggle(LuceneDocumentMaker.FT_OAK_12564, LuceneDocumentMaker.FT_OAK_12564_DISABLE),
+                emptyMap()));
+        oakRegs.add(whiteboard.register(FeatureToggle.class,
                 new FeatureToggle(FulltextIndexEditor.FT_OAK_12365, FulltextIndexEditor.FT_OAK_12365_DISABLE),
                 emptyMap()));
         oakRegs.add(whiteboard.register(FeatureToggle.class,

@@ -14,16 +14,25 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+package org.apache.jackrabbit.oak.spi.query.fulltext;
 
-package org.apache.jackrabbit.oak.run;
+/**
+ * Test-only access to the protected compatibility mode switch of {@link VectorQuery}.
+ */
+public final class VectorQueryTestUtil {
 
-import org.apache.jackrabbit.oak.run.commons.Command;
-
-class UpgradeCommand implements Command {
-
-    @Override
-    public void execute(String... args) throws Exception {
-        System.out.println("This command was moved to the oak-upgrade module");
+    private VectorQueryTestUtil() {
     }
 
+    /**
+     * Sets the experimental compatibility mode system property ({@code null} clears it) and re-initializes
+     * {@link VectorQuery}. Returns the previous property value so it can be restored.
+     */
+    public static String setCompatibilityMode(String value) {
+        String previous = value == null
+                ? System.clearProperty(VectorQuery.EXPERIMENTAL_COMPATIBILITY_MODE_KEY)
+                : System.setProperty(VectorQuery.EXPERIMENTAL_COMPATIBILITY_MODE_KEY, value);
+        VectorQuery.reInitializeCompatibilityMode();
+        return previous;
+    }
 }

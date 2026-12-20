@@ -186,7 +186,7 @@ public abstract class AbstractDataRecordAccessProviderTest {
                 !isSSECustomerKeyEncryption());
         String umlautFilename = "Uml\u00e4utfile.png";
         String umlautFilename_ISO_8859_1 = new String(
-                StandardCharsets.ISO_8859_1.encode(umlautFilename).array(),
+                umlautFilename.getBytes(StandardCharsets.ISO_8859_1),
                 StandardCharsets.ISO_8859_1
         );
         List<String> fileNames = List.of(

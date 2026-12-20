@@ -520,7 +520,7 @@ then additional logic is required to skip over the entries already seen.
 
 #### Option 3: Keyset Pagination on a Conditional Path
 
-`@since Oak 2.7`
+`@since Oak 2.8`
 
 Sometimes only nodes that have a certain property are needed, for example all nodes with a `sling:alias` property.
 The index rule is then typically for `nt:base`, so an index on `path()` (option 1) would contain all nodes of the repository,
@@ -528,7 +528,7 @@ and would be too large.
 Instead, the path can be indexed conditionally, using the functions `if` and `exists`:
 `if(exists([sling:alias]), path(), null)` is the path for nodes that have a `sling:alias` property, and null otherwise.
 Null values are not indexed, so that the index only contains the nodes that have this property.
-These functions are only available in newer versions of Oak (2.7 and newer).
+These functions are only available in newer versions of Oak (2.8 and newer).
 See also [the function-based indexing documentation](lucene.html#function-based-indexing).
 
     select [jcr:path], * from [nt:base]

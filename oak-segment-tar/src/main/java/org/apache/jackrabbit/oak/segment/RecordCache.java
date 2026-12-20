@@ -42,6 +42,8 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
 
     public abstract long estimateCurrentWeight();
 
+    abstract void cleanUp();
+
     @Override
     public void put(@NotNull K key, @NotNull RecordId value, byte cost) {
         throw new UnsupportedOperationException();
@@ -132,6 +134,11 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
         public long estimateCurrentWeight() {
             return -1;
         }
+
+        @Override
+        void cleanUp() {
+            // it is an empty queue, so nothing to clean here
+        }
     }
 
     private static class Default<K> extends RecordCache<K> {
@@ -192,6 +199,11 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
         @Override
         public long estimateCurrentWeight() {
             return weight.sum();
+        }
+
+        @Override
+        void cleanUp() {
+            cache.cleanUp();
         }
     }
 }

@@ -416,6 +416,26 @@ public class DocumentNodeStoreServiceTest {
     }
 
     @Test
+    public void legacyUnresolvedLastRevToggle() {
+        MockOsgi.setConfigForPid(context.bundleContext(), PID, newConfig(repoHome));
+        MockOsgi.activate(service, context.bundleContext());
+        DocumentNodeStore dns = context.getService(DocumentNodeStore.class);
+
+        FeatureToggle toggle = null;
+        for (FeatureToggle t : context.getServices(FeatureToggle.class, null)) {
+            if (DocumentNodeStoreService.FT_NAME_LEGACY_UNRESOLVED_LAST_REV.equals(t.getName())) {
+                toggle = t;
+            }
+        }
+        assertNotNull(toggle);
+        // the fix is enabled by default
+        assertFalse(toggle.isEnabled());
+        assertFalse(dns.isLegacyUnresolvedLastRev());
+        toggle.setEnabled(true);
+        assertTrue(dns.isLegacyUnresolvedLastRev());
+    }
+
+    @Test
     public void closeFeatures() throws InvocationTargetException, IllegalAccessException, NoSuchMethodException {
         Feature feature1 = mock(Feature.class);
         Feature feature2 = mock(Feature.class);
