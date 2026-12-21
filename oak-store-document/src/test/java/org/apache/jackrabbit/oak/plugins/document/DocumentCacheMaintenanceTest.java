@@ -45,7 +45,7 @@ public class DocumentCacheMaintenanceTest {
 
     /** A disabled feature must not attach new persistent eviction callbacks to fallback caches. */
     @Test
-    public void disabledFeaturePreservesFallbackEvictionBehavior() throws Exception {
+    public void disabledFeaturePreservesFallbackEvictionBehavior() {
         AtomicInteger callbacks = new AtomicInteger();
         PersistentCache persistence = Mockito.mock(PersistentCache.class);
         Mockito.doAnswer(invocation -> {
@@ -81,7 +81,7 @@ public class DocumentCacheMaintenanceTest {
             return Mockito.mock(Cache.class, Mockito.withSettings().extraInterfaces(EvictionListener.class)
                     .defaultAnswer(callback -> {
                         if (callback.getMethod().getName().equals("evicted")) {
-                            callbackThread.record();
+                            callbackThread.recordCallbackThread();
                         }
                         return AdditionalAnswers.delegatesTo(real).answer(callback);
                     }));
@@ -102,7 +102,7 @@ public class DocumentCacheMaintenanceTest {
 
     /** A failing SYNC eviction listener cannot fail cache reads or subsequent writes. */
     @Test
-    public void synchronousEvictionListenerFailureDoesNotFailCacheOperations() throws Exception {
+    public void synchronousEvictionListenerFailureDoesNotFailCacheOperations() {
         AtomicReference<Thread> callbackThread = new AtomicReference<>();
         AtomicInteger callbacks = new AtomicInteger();
         PersistentCache persistence = Mockito.mock(PersistentCache.class);
@@ -176,7 +176,7 @@ public class DocumentCacheMaintenanceTest {
     private static final class RecordingCallback {
         private final AtomicReference<Thread> thread = new AtomicReference<>();
 
-        private void record() {
+        private void recordCallbackThread() {
             thread.set(Thread.currentThread());
         }
     }

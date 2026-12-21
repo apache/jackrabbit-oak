@@ -105,12 +105,13 @@ public class DocumentCacheFeatureLifecycleTest {
         config.put("documentStoreType", "MONGO");
         config.put("leaseCheckMode", "INVALID");
         config.put("repository.home", folder.newFolder().getAbsolutePath());
-        MockOsgi.setConfigForPid(context.bundleContext(), DocumentNodeStoreService.class.getName(), config);
+        BundleContext bundleContext = context.bundleContext();
+        MockOsgi.setConfigForPid(bundleContext, DocumentNodeStoreService.class.getName(), config);
         DocumentNodeStoreService service = new DocumentNodeStoreService();
         try {
-            MockOsgi.injectServices(service, context.bundleContext());
+            MockOsgi.injectServices(service, bundleContext);
             RuntimeException failure = Assert.assertThrows(RuntimeException.class,
-                    () -> MockOsgi.activate(service, context.bundleContext()));
+                    () -> MockOsgi.activate(service, bundleContext));
             Throwable cause = failure;
             while (cause.getCause() != null) {
                 cause = cause.getCause();

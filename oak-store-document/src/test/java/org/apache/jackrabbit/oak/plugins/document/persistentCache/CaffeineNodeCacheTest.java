@@ -182,11 +182,11 @@ public class CaffeineNodeCacheTest {
         persistence = new PersistentCache(folder.newFolder().getAbsolutePath() + ",+asyncDiff");
         Cache<MemoryDiffCache.Key, StringValue> memory = CacheBuilder.<MemoryDiffCache.Key, StringValue>newBuilder()
                 .maximumSize(capacity).asyncMaintenance(false)
-                .evictionListener((key, value, cause) -> {
+                .evictionListener((key, evictedValue, cause) -> {
                     if (pauseCallback) {
                         pause();
                     }
-                    cache.evicted(key, value, cause);
+                    cache.evicted(key, evictedValue, cause);
                 }).build();
         cache = (NodeCache<MemoryDiffCache.Key, StringValue>) persistence.wrap(null, null, memory, CacheType.DIFF);
         cache.writeQueue = new CacheWriteQueue<>(dispatcher, persistence, persisted);

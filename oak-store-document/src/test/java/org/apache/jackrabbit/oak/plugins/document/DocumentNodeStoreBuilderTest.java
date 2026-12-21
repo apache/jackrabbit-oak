@@ -21,13 +21,14 @@ import java.util.HashMap;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.jackrabbit.oak.cache.CacheStats;
 import org.apache.jackrabbit.oak.cache.CacheValue;
 import org.apache.jackrabbit.oak.cache.api.Cache;
-import org.apache.jackrabbit.oak.cache.api.CacheBuilder;
 import org.apache.jackrabbit.oak.cache.impl.caffeine.CaffeineCacheAdapter;
 import org.apache.jackrabbit.oak.cache.impl.lirs.LirsLoadingCacheAdapter;
 import org.apache.jackrabbit.oak.commons.concurrent.ExecutorCloser;
@@ -44,6 +45,8 @@ import org.apache.jackrabbit.oak.stats.DefaultStatisticsProvider;
 import org.apache.jackrabbit.oak.stats.MeterStats;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.apache.jackrabbit.oak.stats.StatsOptions;
+import org.mockito.AdditionalAnswers;
+import org.mockito.Mockito;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -360,35 +363,54 @@ public class DocumentNodeStoreBuilderTest {
     public void sizeEvictionReachesAsyncPersistentCache() throws Exception {
         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
-        StatisticsProvider statsProvider = new DefaultStatisticsProvider(executor);
+        String putMetricName = "PersistentCache.NodeCache.diff.CACHE_PUT";
+        CountDownLatch persistedPut = new CountDownLatch(1);
+        StatisticsProvider defaultStatsProvider = new DefaultStatisticsProvider(executor);
+        MeterStats defaultPersistedPuts = defaultStatsProvider.getMeter(putMetricName, StatsOptions.DEFAULT);
+        MeterStats persistedPuts = new MeterStats() {
+            @Override
+            public void mark() {
+                defaultPersistedPuts.mark();
+                persistedPut.countDown();
+            }
+
+            @Override
+            public void mark(long n) {
+                defaultPersistedPuts.mark(n);
+                persistedPut.countDown();
+            }
+
+            @Override
+            public long getCount() {
+                return defaultPersistedPuts.getCount();
+            }
+        };
+        StatisticsProvider statsProvider = Mockito.mock(StatisticsProvider.class,
+                AdditionalAnswers.delegatesTo(defaultStatsProvider));
+        Mockito.doReturn(persistedPuts).when(statsProvider).getMeter(putMetricName, StatsOptions.DEFAULT);
         DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
                 .memoryCacheSize(1024 * 1024)
                 .setStatisticsProvider(statsProvider)
                 .setPersistentCache(temp.newFolder().getAbsolutePath() + ",+asyncDiff");
-        try {
-            Cache<CacheValue, StringValue> cache = builder.buildMemoryDiffCache();
-            MeterStats persistedPuts = statsProvider.getMeter(
-                    "PersistentCache.NodeCache.diff.CACHE_PUT", StatsOptions.DEFAULT);
-            String payload = "x".repeat(4096);
-            for (int i = 0; i < 100; i++) {
-                MemoryDiffCache.Key key = new MemoryDiffCache.Key(
-                        Path.fromString("/evict-" + i),
-                        new RevisionVector(new Revision(1, 0, 1)),
-                        new RevisionVector(new Revision(2, 0, 1)));
-                cache.put(key, StringValue.fromString(payload));
-                cache.getIfPresent(key);
-            }
-            // Persistent writes run asynchronously even with synchronous Caffeine maintenance.
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (persistedPuts.getCount() == 0 && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10);
-            }
+        try (ExecutorCloser executorCloser = new ExecutorCloser(executor)) {
+            try {
+                Cache<CacheValue, StringValue> cache = builder.buildMemoryDiffCache();
+                String payload = "x".repeat(4096);
+                for (int i = 0; i < 100; i++) {
+                    MemoryDiffCache.Key key = new MemoryDiffCache.Key(
+                            Path.fromString("/evict-" + i),
+                            new RevisionVector(new Revision(1, 0, 1)),
+                            new RevisionVector(new Revision(2, 0, 1)));
+                    cache.put(key, StringValue.fromString(payload));
+                    cache.getIfPresent(key);
+                }
 
-            Assert.assertTrue("Expected evicted entries to be handed to the persistent cache",
-                    persistedPuts.getCount() > 0);
-        } finally {
-            closeCaches(builder);
-            new ExecutorCloser(executor).close();
+                Assert.assertTrue("Expected evicted entries to be handed to the persistent cache",
+                        persistedPut.await(10, TimeUnit.SECONDS));
+                Assert.assertTrue("Expected persistent cache put metric to be updated", persistedPuts.getCount() > 0);
+            } finally {
+                closeCaches(builder);
+            }
         }
     }
 

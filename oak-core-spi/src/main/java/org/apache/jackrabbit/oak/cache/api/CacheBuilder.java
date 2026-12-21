@@ -307,18 +307,7 @@ public final class CacheBuilder<K, V> {
             caffeineBuilder = caffeineBuilder.recordStats();
         }
         if (evictionListener != null) {
-            EvictionListener<? super K, ? super V> listener = evictionListener;
-            // SYNC eviction must notify before removing the entry, so invalidation cannot
-            // overtake its callback. Listeners must avoid blocking I/O and cache re-entry.
-            if (inSameThread) {
-                caffeineBuilder = caffeineBuilder.evictionListener(
-                        (k, v, cause) -> listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause)));
-            }
-            caffeineBuilder = caffeineBuilder.removalListener((k, v, cause) -> {
-                if (!inSameThread || !cause.wasEvicted()) {
-                    listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause));
-                }
-            });
+            caffeineBuilder = configureEvictionListeners(caffeineBuilder, inSameThread);
         }
         if (expireAfterAccess != null) {
             caffeineBuilder = caffeineBuilder.expireAfterAccess(expireAfterAccess);
@@ -334,6 +323,22 @@ public final class CacheBuilder<K, V> {
             caffeineBuilder = caffeineBuilder.ticker(t::get);
         }
         return (Caffeine<K, V>) caffeineBuilder;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Caffeine configureEvictionListeners(Caffeine caffeineBuilder, boolean inSameThread) {
+        EvictionListener<? super K, ? super V> listener = evictionListener;
+        // SYNC eviction must notify before removing the entry, so invalidation cannot
+        // overtake its callback. Listeners must avoid blocking I/O and cache re-entry.
+        if (inSameThread) {
+            caffeineBuilder = caffeineBuilder.evictionListener(
+                    (k, v, cause) -> listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause)));
+        }
+        return caffeineBuilder.removalListener((k, v, cause) -> {
+            if (!inSameThread || !cause.wasEvicted()) {
+                listener.onEviction((K) k, (V) v, CaffeineCacheAdapter.toOakCause(cause));
+            }
+        });
     }
 
     private void validateConfiguration(boolean loadingCache) {
