@@ -50,4 +50,23 @@ public interface Cache<K, V> {
      */
     @Nullable
     V get(@NotNull K key);
+
+    /**
+     * @return  the maximum number of mappings, or {@code 0} if unknown.
+     */
+    default int capacity() {
+        return 0;
+    }
+
+    /**
+     * @return  the estimated heap weight of a mapping from {@code key} to {@code value}.
+     */
+    default int weigh(@NotNull K key, @NotNull V value) {
+        return 0;
+    }
+
+    /**
+     * Counts a lookup that missed this cache, but found an entry staged for it, as a hit.
+     */
+    default void pendingHit() { }
 }

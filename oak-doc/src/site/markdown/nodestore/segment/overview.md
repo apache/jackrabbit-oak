@@ -71,6 +71,33 @@ The shared `CacheBuilder.FT_OAK_12290` and
 Other Caffeine caches no longer consult this toggle and default to ASYNC unless
 the caller selects a mode with `CacheBuilder.asyncMaintenance(boolean)`.
 
+### Writer deduplication cache
+
+By default, the writer reuses cached string, template, and node records only after the
+segment store has accepted their segment, or from the writing thread's own active segment
+in a writer without a pool or with a thread-specific pool. The global writer pool does
+not reuse pending records, because a concurrent flush could append their segment after
+the segment that references them. Pending entries are kept with their buffer and published to the shared
+deduplication caches only after the segment store accepts the write. This prevents forward
+references from these caches without forcing a disk sync or advancing the
+durable journal. Other record reuse paths are unchanged. Set
+`-Doak.segmentNodeStore.preventDeduplicationForwardReferences=false` before
+starting the store to restore the previous behavior.
+
+All active buffers share one staging budget per record type: 25% of the configured
+deduplication cache capacity, at least 8 and at most 4,096 entries, and at most 4 MiB of
+estimated heap. Once the budget is reached, a new key is not cached until staged
+entries are published, evicted, or released by a buffer that is discarded without
+publishing (for example, after a failed flush); this does not affect the record write.
+If several buffers in the same generation have staged the same key when the segment
+store accepts the first write, only that buffer's entry is published. The other
+buffers' staged cache entries are dropped immediately, but their records are still
+written if those buffers are later flushed rather than abandoned. The string,
+template, and node deduplication CacheStats MBeans include staged entries in their
+size and weight, and count lookups satisfied from staging as hits. Where writer access
+tracking is enabled, the `access-count` and `miss-count` metrics report the final lookup
+outcome, including pending hits.
+
 ## <a name="garbage-collection"/> Garbage Collection
 
 Garbage Collection is the set of processes and techniques employed by Oak Segment Tar to eliminate unused persisted data, thus limiting the memory and disk footprint of the system.

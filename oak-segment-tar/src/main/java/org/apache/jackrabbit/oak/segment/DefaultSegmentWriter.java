@@ -50,6 +50,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import javax.jcr.PropertyType;
 
@@ -207,27 +208,46 @@ public class DefaultSegmentWriter implements SegmentWriter {
      * as a separate argument (a poor mans monad). As such it is entirely
      * <em>not thread safe</em>.
      */
-    private class SegmentWriteOperation {
+    private class SegmentWriteOperation implements Predicate<SegmentId> {
         private final GCGeneration gcGeneration;
 
         private final Cache<String, RecordId> stringCache;
 
-        private final Cache<Template, RecordId> templateCache;
+        private Cache<Template, RecordId> templateCache;
 
-        private final Cache<String, RecordId> nodeCache;
+        private Cache<String, RecordId> nodeCache;
 
         private long lastLogTime;
 
         SegmentWriteOperation(@NotNull GCGeneration gcGeneration) {
-            int generation = gcGeneration.getGeneration();
             this.gcGeneration = gcGeneration;
-            this.stringCache = cacheManager.getStringCache(generation);
-            this.templateCache = cacheManager.getTemplateCache(generation);
-            this.nodeCache = cacheManager.getNodeCache(generation);
+            this.stringCache = cacheManager.getStringCache(gcGeneration.getGeneration(), this);
+        }
+
+        @Override
+        public boolean test(@NotNull SegmentId id) {
+            return writeOperationHandler.canReferenceInFlightSegment(id, gcGeneration);
+        }
+
+        private Cache<Template, RecordId> templateCache() {
+            if (templateCache == null) {
+                templateCache = cacheManager.getTemplateCache(gcGeneration.getGeneration(), this);
+            }
+            return templateCache;
+        }
+
+        private Cache<String, RecordId> nodeCache() {
+            if (nodeCache == null) {
+                nodeCache = cacheManager.getNodeCache(gcGeneration.getGeneration(), this);
+            }
+            return nodeCache;
         }
 
         private WriteOperation newWriteOperation(RecordWriter recordWriter) {
-            return writer -> recordWriter.write(writer, store);
+            return writer -> {
+                writer.trackPendingSegments(cacheManager.pendingSegments());
+                return recordWriter.write(writer, store);
+            };
         }
 
         private boolean shouldLog() {
@@ -756,7 +776,8 @@ public class DefaultSegmentWriter implements SegmentWriter {
         private RecordId writeTemplate(Template template) throws IOException {
             requireNonNull(template);
 
-            RecordId id = templateCache.get(template);
+            Cache<Template, RecordId> cache = templateCache();
+            RecordId id = cache.get(template);
             if (id != null) {
                 return id; // shortcut if the same template was recently stored
             }
@@ -824,7 +845,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
                 RecordWriters.newTemplateWriter(
                         ids, propertyNames, propertyTypes, head, primaryId, mixinIds,
                         childNameId, propNamesId)));
-            templateCache.put(template, tid);
+            cache.put(template, tid);
             return tid;
         }
 
@@ -845,7 +866,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
                 // This node state has been rewritten because it is from an older
                 // generation (e.g. due to compaction). Put it into the cache for
                 // deduplication of hard links to it (e.g. checkpoints).
-                nodeCache.put(getStableId(stableIdBytes), recordId, cost(state));
+                nodeCache().put(getStableId(stableIdBytes), recordId, cost(state));
             }
             return recordId;
         }
@@ -997,7 +1018,7 @@ public class DefaultSegmentWriter implements SegmentWriter {
             // This is a segment node state from an old generation. Check
             // whether an equivalent one of the current generation is in the
             // cache
-            return nodeCache.get(sns.getStableId());
+            return nodeCache().get(sns.getStableId());
         }
 
         /**

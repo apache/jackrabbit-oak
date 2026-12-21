@@ -117,6 +117,12 @@ public class SegmentBufferWriter implements WriteOperationHandler {
 
     private Segment segment;
 
+    @Nullable
+    private PendingSegmentTracker pendingSegments;
+
+    @Nullable
+    private PendingSegmentTracker.SegmentWrites pendingWrites;
+
     /**
      * The number of bytes already written (or allocated). Counted from
      * the <em>end</em> of the buffer.
@@ -161,6 +167,22 @@ public class SegmentBufferWriter implements WriteOperationHandler {
     @NotNull
     public GCGeneration getGCGeneration() {
         return gcGeneration;
+    }
+
+    void trackPendingSegments(@Nullable PendingSegmentTracker tracker) {
+        if (pendingSegments != tracker) {
+            Validate.checkState(pendingSegments == null);
+            pendingSegments = tracker;
+            if (segment != null && tracker != null) {
+                pendingWrites = tracker.segmentOpened(segment.getSegmentId(), gcGeneration.getGeneration());
+            }
+        }
+    }
+
+    @Override
+    public boolean canReferenceInFlightSegment(@NotNull SegmentId id, @NotNull GCGeneration generation) {
+        // Cached records from this buffer carry its exact ID instance; equals only compares UUID bits.
+        return segment != null && segment.getSegmentId() == id && gcGeneration.equals(generation);
     }
 
     /**
@@ -209,7 +231,11 @@ public class SegmentBufferWriter implements WriteOperationHandler {
             "{\"wid\":\"" + wid + '"' +
             ",\"sno\":" + idProvider.getSegmentIdCount() +
             ",\"t\":" + currentTimeMillis() + "}";
-        segment = new Segment(idProvider.newDataSegmentId(), buffer, recordNumbers, segmentReferences, metaInfo);
+        SegmentId id = idProvider.newDataSegmentId();
+        if (pendingSegments != null) {
+            pendingWrites = pendingSegments.segmentOpened(id, generation);
+        }
+        segment = new Segment(id, buffer, recordNumbers, segmentReferences, metaInfo);
 
         statistics = new Statistics();
         statistics.id = segment.getSegmentId();
@@ -359,6 +385,9 @@ public class SegmentBufferWriter implements WriteOperationHandler {
             SegmentId segmentId = segment.getSegmentId();
             LOG.debug("Writing data segment: {} ", statistics);
             store.writeSegment(segmentId, buffer, buffer.length - totalLength, totalLength);
+            if (pendingSegments != null && pendingWrites != null) {
+                pendingSegments.segmentWritten(pendingWrites);
+            }
             newSegment(store);
         }
     }
