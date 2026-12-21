@@ -18,14 +18,18 @@ package org.apache.jackrabbit.oak.plugins.document;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
@@ -64,6 +68,90 @@ public class DocumentCacheConcurrencyTest {
         } finally {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
         }
+    }
+
+    @Test
+    public void concurrentChildrenReadsShareOneBackendQuery() throws Exception {
+        verifyConcurrentChildrenReads(new PausingDocumentStore());
+    }
+
+    @Test
+    public void failedSharedChildrenLoadCanBeRetried() throws Exception {
+        PausingDocumentStore documents = new PausingDocumentStore();
+        documents.queryFailure = new DocumentStoreException("Test children query failure");
+        verifyConcurrentChildrenReads(documents);
+    }
+
+    private void verifyConcurrentChildrenReads(PausingDocumentStore documents) throws Exception {
+        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
+        try {
+            DocumentNodeStore store = new DocumentNodeStoreBuilder<>()
+                    .setDocumentStore(documents)
+                    .setAsyncDelay(0)
+                    .setPersistentCache(null)
+                    .build();
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                NodeBuilder root = store.getRoot().builder();
+                root.child("a");
+                store.merge(root, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+                DocumentNodeState parent = store.getRoot();
+                store.getNodeChildrenCache().invalidateAll();
+
+                documents.pause = true;
+                Future<DocumentNodeState.Children> first = executor.submit(() -> store.getChildren(parent, "", 10));
+                Assert.assertTrue("First reader did not reach the backend", documents.entered.await(10, TimeUnit.SECONDS));
+
+                CompletableFuture<Thread> secondReader = new CompletableFuture<>();
+                Future<DocumentNodeState.Children> second = executor.submit(() -> {
+                    secondReader.complete(Thread.currentThread());
+                    return store.getChildren(parent, "", 10);
+                });
+                // Keep the first query paused until the other reader is waiting for a result.
+                awaitBlockedInChildrenRead(secondReader.get(10, TimeUnit.SECONDS));
+                documents.release.countDown();
+
+                for (Future<DocumentNodeState.Children> read : List.of(first, second)) {
+                    if (documents.queryFailure == null) {
+                        Assert.assertEquals(List.of("a"), read.get(10, TimeUnit.SECONDS).children);
+                    } else {
+                        ExecutionException failure = Assert.assertThrows(ExecutionException.class,
+                                () -> read.get(10, TimeUnit.SECONDS));
+                        Assert.assertSame(documents.queryFailure, failure.getCause());
+                    }
+                }
+                Assert.assertEquals("Concurrent readers queried the same children page twice", 1, documents.queryCount.get());
+                int expectedQueriesAfterRetry = documents.queryFailure == null ? 1 : 2;
+                documents.queryFailure = null;
+                Assert.assertEquals(List.of("a"), store.getChildren(parent, "", 10).children);
+                Assert.assertEquals("Only a failed load should need a new query", expectedQueriesAfterRetry,
+                        documents.queryCount.get());
+            } finally {
+                documents.release.countDown();
+                executor.shutdownNow();
+                Assert.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+                store.dispose();
+            }
+        } finally {
+            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
+        }
+    }
+
+    private static void awaitBlockedInChildrenRead(Thread reader) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() - deadline < 0) {
+            Thread.State state = reader.getState();
+            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING || state == Thread.State.BLOCKED) {
+                boolean readingChildren = Arrays.stream(reader.getStackTrace())
+                        .anyMatch(frame -> frame.getClassName().equals(DocumentNodeStore.class.getName())
+                                && frame.getMethodName().equals("getChildren"));
+                if (readingChildren) {
+                    return;
+                }
+            }
+            Thread.sleep(1);
+        }
+        Assert.fail("Second reader did not block while the first query was paused");
     }
 
     private void verifyNodeReadDuringChildrenLoad(boolean persistentHit) throws Exception {
@@ -120,12 +208,15 @@ public class DocumentCacheConcurrencyTest {
     private static final class PausingDocumentStore extends MemoryDocumentStore {
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicInteger queryCount = new AtomicInteger();
+        private DocumentStoreException queryFailure;
         private volatile boolean pause;
         private volatile boolean abort;
 
         @Override
         public <T extends Document> List<T> query(Collection<T> collection, String fromKey, String toKey, int limit) {
             if (pause && collection == Collection.NODES) {
+                queryCount.incrementAndGet();
                 entered.countDown();
                 try {
                     if (!release.await(10, TimeUnit.SECONDS)) {
@@ -137,6 +228,9 @@ public class DocumentCacheConcurrencyTest {
                 }
                 if (abort) {
                     return Collections.emptyList();
+                }
+                if (queryFailure != null) {
+                    throw queryFailure;
                 }
             }
             return super.query(collection, fromKey, toKey, limit);

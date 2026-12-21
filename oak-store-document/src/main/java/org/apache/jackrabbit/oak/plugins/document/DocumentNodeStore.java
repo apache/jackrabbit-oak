@@ -56,6 +56,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
@@ -439,6 +441,8 @@ public final class DocumentNodeStore
     private final Cache<NamePathRev, DocumentNodeState.Children> nodeChildrenCache;
     private final CacheStats nodeChildrenCacheStats;
     private final boolean caffeineCacheEnabled;
+    private final ConcurrentMap<NamePathRev, CompletableFuture<DocumentNodeState.Children>> childrenLoads =
+            new ConcurrentHashMap<>();
 
     /**
      * The change log to keep track of commits for diff operations.
@@ -1464,18 +1468,9 @@ public final class DocumentNodeStore
         final RevisionVector readRevision = parent.getLastRevision();
         try {
             NamePathRev key = childNodeCacheKey(path, readRevision, name);
-            DocumentNodeState.Children children;
-            if (caffeineCacheEnabled) {
-                children = nodeChildrenCache.getIfPresent(key);
-                if (children == null) {
-                    // readChildren loads nodes, whose loader can warm this cache from persistence.
-                    // Read outside Caffeine's mapping lock to keep those two operations independent.
-                    DocumentNodeState.Children loaded = readChildren(parent, name, limit);
-                    children = nodeChildrenCache.get(key, k -> loaded);
-                }
-            } else {
-                children = nodeChildrenCache.get(key, k -> readChildren(parent, name, limit));
-            }
+            DocumentNodeState.Children children = caffeineCacheEnabled
+                    ? getOrLoadChildren(key, parent, name, limit)
+                    : nodeChildrenCache.get(key, k -> readChildren(parent, name, limit));
             if (children.children.size() < limit && children.hasMore) {
                 // not enough children loaded - load more,
                 // and put that in the cache
@@ -1489,6 +1484,48 @@ public final class DocumentNodeStore
             throw DocumentStoreException.convert(e,
                     "Error occurred while fetching children for path "
                             + path);
+        }
+    }
+
+    private DocumentNodeState.Children getOrLoadChildren(NamePathRev key, AbstractDocumentNodeState parent,
+                                                         String name, int limit) {
+        DocumentNodeState.Children children = nodeChildrenCache.getIfPresent(key);
+        if (children != null) {
+            return children;
+        }
+
+        // Share the load without holding Caffeine's mapping lock. The node loader invoked by
+        // readChildren can warm the children cache from persistence while the query is in flight.
+        CompletableFuture<DocumentNodeState.Children> load = new CompletableFuture<>();
+        CompletableFuture<DocumentNodeState.Children> pending = childrenLoads.putIfAbsent(key, load);
+        if (pending != null) {
+            try {
+                return pending.join();
+            } catch (CompletionException e) {
+                if (e.getCause() instanceof RuntimeException failure) {
+                    throw failure;
+                }
+                if (e.getCause() instanceof Error failure) {
+                    throw failure;
+                }
+                throw e;
+            }
+        }
+
+        try {
+            // Another load may have filled the cache between this reader's miss and registration.
+            children = nodeChildrenCache.asMap().get(key);
+            if (children == null) {
+                DocumentNodeState.Children loaded = readChildren(parent, name, limit);
+                children = nodeChildrenCache.get(key, k -> loaded);
+            }
+            load.complete(children);
+            return children;
+        } catch (RuntimeException | Error e) {
+            load.completeExceptionally(e);
+            throw e;
+        } finally {
+            childrenLoads.remove(key, load);
         }
     }
 
