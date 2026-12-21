@@ -21,6 +21,7 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Objects;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -392,6 +393,32 @@ public class PersistentCache implements Broadcaster.Listener {
             DocumentStore docStore,
             Cache<K, V> base, CacheType type,
             StatisticsProvider statisticsProvider) {
+        return wrap(docNodeStore, docStore, base, type, statisticsProvider, false);
+    }
+
+    /**
+     * Order Caffeine SYNC eviction callbacks against single-key invalidations when persistence is asynchronous.
+     *
+     * @param docNodeStore node store for node-state caches, or null when not needed
+     * @param docStore document store for document caches, or null when not needed
+     * @param base memory cache configured for synchronous Caffeine maintenance
+     * @param type cache type used to select the persistence configuration
+     * @param statisticsProvider provider for persistent-cache metrics
+     * @return the wrapped cache, or {@code base} if persistence is disabled for this type
+     */
+    public synchronized <K extends CacheValue, V extends CacheValue> Cache<K, V> wrapWithOrderedEvictions(
+            DocumentNodeStore docNodeStore,
+            DocumentStore docStore,
+            Cache<K, V> base, CacheType type,
+            StatisticsProvider statisticsProvider) {
+        return wrap(docNodeStore, docStore, Objects.requireNonNull(base, "base cache"),
+                Objects.requireNonNull(type, "cache type"),
+                Objects.requireNonNull(statisticsProvider, "statistics provider"), true);
+    }
+
+    private <K extends CacheValue, V extends CacheValue> Cache<K, V> wrap(
+            DocumentNodeStore docNodeStore, DocumentStore docStore, Cache<K, V> base, CacheType type,
+            StatisticsProvider statisticsProvider, boolean orderEvictions) {
         boolean wrap;
         boolean async = asyncCache;
         switch (type) {
@@ -419,7 +446,7 @@ public class PersistentCache implements Broadcaster.Listener {
         if (wrap) {
             NodeCache<K, V> c = new NodeCache<K, V>(this, 
                     base, docNodeStore, docStore,
-                    type, writeDispatcher, statisticsProvider, async);
+                    type, writeDispatcher, statisticsProvider, async, orderEvictions);
             initGenerationCache(c);
             return c;
         }

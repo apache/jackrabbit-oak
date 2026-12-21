@@ -937,15 +937,19 @@ of concern.
 
 ### <a name="cache-configuration"></a> Cache Configuration
 
-CacheLIRS remains the default. With OAK-12425, enable
-`FT_CAFFEINE_CACHE_OAK-12425` or set `-Doak.documentMK.caffeineCache=true` to
-select Caffeine with SYNC maintenance. Selection is fixed per builder; recreate
-the builder/store or restart the service after changing the toggle.
-With the feature disabled, the legacy `-Doak.documentMK.guavaCache=true`
-retains its existing Caffeine maintenance and listener behavior; despite its
-name, it no longer selects Guava. Zero-weight caches also retain their existing
-behavior. Enabling the feature selects Caffeine SYNC with eviction forwarding
-for these caches as well.
+CacheLIRS remains the default for positive-weight caches. With the feature off,
+zero-weight caches and caches configured with the legacy
+`-Doak.documentMK.guavaCache=true` still use Caffeine with asynchronous
+maintenance and unchanged persistent-cache behavior. The legacy property
+does not select Guava.
+
+Enable `FT_CAFFEINE_CACHE_OAK-12425` to use Caffeine with synchronous maintenance
+and eviction forwarding, including for zero-weight caches. The toggle also
+orders eviction writes and invalidations when the persistent cache writes
+asynchronously. Toggle changes do not affect existing caches: recreate the
+store with a fresh builder, for example by restarting the OSGi service in the
+same JVM. On JVM startup, `-Doak.documentMK.caffeineCache=true` enables the
+feature; runtime changes do not survive a JVM restart.
 
 In a default setup the [DocumentNodeStoreService][osgi-config]
 takes a single config for `cache` which is internally distributed among the 

@@ -1057,7 +1057,9 @@ public class DocumentNodeStoreBuilder<T extends DocumentNodeStoreBuilder<T>> {
             p = getPersistentCache();
         }
         if (p != null) {
-            cache = p.wrap(docNodeStore, docStore, cache, cacheType, statisticsProvider);
+            cache = caffeineCacheEnabled.get()
+                    ? p.wrapWithOrderedEvictions(docNodeStore, docStore, cache, cacheType, statisticsProvider)
+                    : p.wrap(docNodeStore, docStore, cache, cacheType, statisticsProvider);
             if (cache instanceof EvictionListener) {
                 listeners.add((EvictionListener<K, V>) cache);
             }

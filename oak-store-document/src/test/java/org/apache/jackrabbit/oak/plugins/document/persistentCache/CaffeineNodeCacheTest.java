@@ -26,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import org.apache.jackrabbit.oak.cache.CacheLIRS;
 import org.apache.jackrabbit.oak.cache.api.Cache;
 import org.apache.jackrabbit.oak.cache.api.CacheBuilder;
 import org.apache.jackrabbit.oak.plugins.document.MemoryDiffCache;
@@ -35,6 +36,7 @@ import org.apache.jackrabbit.oak.plugins.document.RevisionVector;
 import org.apache.jackrabbit.oak.plugins.document.persistentCache.async.CacheActionDispatcher;
 import org.apache.jackrabbit.oak.plugins.document.persistentCache.async.CacheWriteQueue;
 import org.apache.jackrabbit.oak.plugins.document.util.StringValue;
+import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Rule;
@@ -42,7 +44,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 
-/** Tests eviction ordering in {@link NodeCache} with synchronous Caffeine maintenance. */
+/** Tests synchronous Caffeine eviction ordering and CacheLIRS fallback in {@link NodeCache}. */
 public class CaffeineNodeCacheTest {
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder(new File("target"));
@@ -178,6 +180,28 @@ public class CaffeineNodeCacheTest {
         return invalidation;
     }
 
+    /** CacheLIRS can still persist entries after cleanup clears their metadata. */
+    @Test
+    public void cacheLirsPersistsEvictedEntryAfterCleanup() throws Exception {
+        persistence = new PersistentCache(folder.newFolder().getAbsolutePath() + ",+asyncDiff");
+        Cache<MemoryDiffCache.Key, StringValue> memory = CacheLIRS.<MemoryDiffCache.Key, StringValue>newBuilder()
+                .maximumSize(1).segmentCount(1)
+                .evictionCallback((key, evictedValue, cause) ->
+                        cache.evicted(key, evictedValue, CacheLIRS.toOakCause(cause)))
+                .build().asOakCache();
+        cache = (NodeCache<MemoryDiffCache.Key, StringValue>) persistence.wrap(null, null, memory, CacheType.DIFF);
+        cache.writeQueue = new CacheWriteQueue<>(dispatcher, persistence, persisted);
+        cache.put(entry, value);
+        cache.cleanUp();
+        Assert.assertSame(value, memory.getIfPresent(entry));
+        for (int i = 0; i < 10; i++) {
+            cache.put(key("replacement" + i), value);
+        }
+        Assert.assertNull(memory.getIfPresent(entry));
+        drainWrites();
+        Assert.assertSame(value, persisted.get(entry));
+    }
+
     private void initialize(int capacity) throws Exception {
         persistence = new PersistentCache(folder.newFolder().getAbsolutePath() + ",+asyncDiff");
         Cache<MemoryDiffCache.Key, StringValue> memory = CacheBuilder.<MemoryDiffCache.Key, StringValue>newBuilder()
@@ -188,7 +212,8 @@ public class CaffeineNodeCacheTest {
                     }
                     cache.evicted(key, evictedValue, cause);
                 }).build();
-        cache = (NodeCache<MemoryDiffCache.Key, StringValue>) persistence.wrap(null, null, memory, CacheType.DIFF);
+        cache = (NodeCache<MemoryDiffCache.Key, StringValue>) persistence.wrapWithOrderedEvictions(
+                null, null, memory, CacheType.DIFF, StatisticsProvider.NOOP);
         cache.writeQueue = new CacheWriteQueue<>(dispatcher, persistence, persisted);
     }
 

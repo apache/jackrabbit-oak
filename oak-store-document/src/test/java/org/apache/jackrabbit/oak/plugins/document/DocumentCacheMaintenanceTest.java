@@ -85,7 +85,7 @@ public class DocumentCacheMaintenanceTest {
                         }
                         return AdditionalAnswers.delegatesTo(real).answer(callback);
                     }));
-        }).when(persistence).wrap(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        }).when(persistence).wrapWithOrderedEvictions(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
         DocumentNodeStoreBuilder<?> builder = new RecordingBuilder(persistence)
                 .memoryCacheSize(1000).withWeigher((key, value) -> 1000);
         boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
@@ -117,7 +117,7 @@ public class DocumentCacheMaintenanceTest {
                         }
                         return AdditionalAnswers.delegatesTo(memory).answer(callback);
                     }));
-        }).when(persistence).wrap(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        }).when(persistence).wrapWithOrderedEvictions(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
         DocumentNodeStoreBuilder<?> builder = new RecordingBuilder(persistence)
                 .memoryCacheSize(1000).withWeigher((key, value) -> 1000);
         boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
