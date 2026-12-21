@@ -438,6 +438,7 @@ public final class DocumentNodeStore
      */
     private final Cache<NamePathRev, DocumentNodeState.Children> nodeChildrenCache;
     private final CacheStats nodeChildrenCacheStats;
+    private final boolean caffeineCacheEnabled;
 
     /**
      * The change log to keep track of commits for diff operations.
@@ -688,6 +689,7 @@ public final class DocumentNodeStore
 
         nodeChildrenCache = builder.buildChildrenCache(this);
         nodeChildrenCacheStats = builder.newCacheStatsAdapter(nodeChildrenCache, "Document-NodeChildren", builder.getChildrenCacheSize());
+        caffeineCacheEnabled = builder.isCaffeineCacheEnabled();
 
         diffCache = builder.getDiffCache(this.clusterId);
 
@@ -1462,7 +1464,18 @@ public final class DocumentNodeStore
         final RevisionVector readRevision = parent.getLastRevision();
         try {
             NamePathRev key = childNodeCacheKey(path, readRevision, name);
-            DocumentNodeState.Children children = nodeChildrenCache.get(key, k -> readChildren(parent, name, limit));
+            DocumentNodeState.Children children;
+            if (caffeineCacheEnabled) {
+                children = nodeChildrenCache.getIfPresent(key);
+                if (children == null) {
+                    // readChildren loads nodes, whose loader can warm this cache from persistence.
+                    // Read outside Caffeine's mapping lock to keep those two operations independent.
+                    DocumentNodeState.Children loaded = readChildren(parent, name, limit);
+                    children = nodeChildrenCache.get(key, k -> loaded);
+                }
+            } else {
+                children = nodeChildrenCache.get(key, k -> readChildren(parent, name, limit));
+            }
             if (children.children.size() < limit && children.hasMore) {
                 // not enough children loaded - load more,
                 // and put that in the cache

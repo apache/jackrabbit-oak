@@ -938,14 +938,14 @@ of concern.
 ### <a name="cache-configuration"></a> Cache Configuration
 
 CacheLIRS remains the default for positive-weight caches. With the feature off,
-zero-weight caches and caches configured with the legacy
-`-Doak.documentMK.guavaCache=true` still use Caffeine with asynchronous
-maintenance and unchanged persistent-cache behavior. The legacy property
-does not select Guava.
+the legacy `-Doak.documentMK.guavaCache=true` property selects Caffeine with
+asynchronous maintenance for positive-weight caches. Zero-weight caches use
+Caffeine with calling-thread maintenance. Both retain their existing
+persistent-cache behavior.
 
 Enable `FT_CAFFEINE_CACHE_OAK-12425` to use Caffeine with synchronous maintenance
 and eviction forwarding, including for zero-weight caches. The toggle also
-orders eviction writes and invalidations when the persistent cache writes
+orders eviction writes and local single-key invalidations when the persistent cache writes
 asynchronously. Toggle changes do not affect existing caches: recreate the
 store with a fresh builder, for example by restarting the OSGi service in the
 same JVM. On JVM startup, `-Doak.documentMK.caffeineCache=true` enables the

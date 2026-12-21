@@ -90,15 +90,20 @@ public class DocumentNodeStoreBuilderTest {
         Assert.assertTrue(cache instanceof CaffeineCacheAdapter);
     }
 
-    // Disabling the Caffeine toggle restores the LIRS cache.
+    // Disabling the toggle restores the cache selected at JVM startup.
     @Test
-    public void usesLirsCacheWhenCaffeineFeatureIsDisabled() {
+    public void usesFallbackCacheWhenCaffeineFeatureIsDisabled() {
         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(false);
 
         Cache<CacheValue, NodeDocument> cache = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
                 .buildDocumentCache(new MemoryDocumentStore());
 
-        Assert.assertTrue(cache instanceof LirsLoadingCacheAdapter);
+        Assert.assertEquals(expectedCacheType(false), cache.getClass());
+    }
+
+    private static Class<?> expectedCacheType(boolean enabled) {
+        return enabled || Boolean.getBoolean("oak.documentMK.guavaCache")
+                ? CaffeineCacheAdapter.class : LirsLoadingCacheAdapter.class;
     }
 
     /** Local diffs follow the bundle's implementation selection with their original weights. */
@@ -110,12 +115,13 @@ public class DocumentNodeStoreBuilderTest {
                     .memoryCacheSize(16 * 1024 * 1024).setPersistentCache(null)
                     .withWeigher((key, value) -> value.getMemory());
             Cache<RevisionsKey, LocalDiffCache.Diff> cache = builder.buildLocalDiffCache();
-            Assert.assertEquals(enabled ? CaffeineCacheAdapter.class : LirsLoadingCacheAdapter.class, cache.getClass());
+            Assert.assertEquals(expectedCacheType(enabled), cache.getClass());
             RevisionsKey key = new RevisionsKey(new RevisionVector(new Revision(1, 0, 1)),
                     new RevisionVector(new Revision(2, 0, 1)));
             LocalDiffCache.Diff value = new LocalDiffCache.Diff(new HashMap<>(), 1200);
             cache.put(key, value);
             Assert.assertSame(value, cache.getIfPresent(key));
+            cache.cleanUp();
             Assert.assertEquals(1200, cache.getUsedWeight());
         }
     }
@@ -151,7 +157,7 @@ public class DocumentNodeStoreBuilderTest {
             Assert.assertEquals(0, cache.estimatedSize());
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(!enabled);
             Cache<CacheValue, StringValue> later = builder.memoryCacheSize(1024 * 1024).buildMemoryDiffCache();
-            Assert.assertEquals(enabled ? CaffeineCacheAdapter.class : LirsLoadingCacheAdapter.class, later.getClass());
+            Assert.assertEquals(expectedCacheType(enabled), later.getClass());
         }
     }
 
@@ -162,7 +168,7 @@ public class DocumentNodeStoreBuilderTest {
         try {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(false);
             Result result = new JUnitCore().run(Request.method(DocumentNodeStoreBuilderTest.class,
-                    "usesLirsCacheWhenCaffeineFeatureIsDisabled"));
+                    "usesFallbackCacheWhenCaffeineFeatureIsDisabled"));
             Assert.assertTrue(result.getFailures().toString(), result.wasSuccessful());
             Assert.assertFalse("Selection test leaked its toggle into subsequent tests",
                     DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.get());
@@ -179,12 +185,13 @@ public class DocumentNodeStoreBuilderTest {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(enabled);
             DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder();
             Cache<CacheValue, NodeDocument> first = builder.buildDocumentCache(documents);
+            Assert.assertEquals(expectedCacheType(enabled), first.getClass());
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(!enabled);
             Cache<StringValue, NodeDocument> second = builder.buildPrevDocumentsCache(documents);
             Assert.assertEquals(first.getClass(), second.getClass());
             Cache<CacheValue, NodeDocument> replacement = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
                     .buildDocumentCache(documents);
-            Assert.assertNotEquals(first.getClass(), replacement.getClass());
+            Assert.assertEquals(expectedCacheType(!enabled), replacement.getClass());
         }
     }
 

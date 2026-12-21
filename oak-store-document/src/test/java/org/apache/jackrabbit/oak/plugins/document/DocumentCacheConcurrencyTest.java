@@ -17,8 +17,10 @@
 package org.apache.jackrabbit.oak.plugins.document;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,14 +49,24 @@ public class DocumentCacheConcurrencyTest {
         try {
             for (boolean caffeine : new boolean[] {false, true}) {
                 DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(caffeine);
-                verifyColdNodeRead(caffeine);
+                verifyNodeReadDuringChildrenLoad(false);
             }
         } finally {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
         }
     }
 
-    private void verifyColdNodeRead(boolean caffeine) throws Exception {
+    @Test
+    public void nodeReadCompletesDuringChildrenLoadWithPersistentHit() throws Exception {
+        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
+        try {
+            verifyNodeReadDuringChildrenLoad(true);
+        } finally {
+            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
+        }
+    }
+
+    private void verifyNodeReadDuringChildrenLoad(boolean persistentHit) throws Exception {
         PausingDocumentStore documents = new PausingDocumentStore();
         DocumentNodeStoreBuilder<?> builder = new DocumentNodeStoreBuilder<>()
                 .setDocumentStore(documents)
@@ -71,11 +83,15 @@ public class DocumentCacheConcurrencyTest {
             store.getNodeChildrenCache().invalidateAll();
             documents.pause = true;
             Future<DocumentNodeState.Children> children = executor.submit(() -> store.getChildren(parent, "", 10));
-            Assert.assertTrue("Children loader did not start: " + caffeine,
+            Assert.assertTrue("Children loader did not start",
                     documents.entered.await(10, TimeUnit.SECONDS));
+            if (persistentHit) {
+                // Publish the earlier children entry after the in-flight loader missed both cache tiers.
+                persistChildren(store, parent);
+            }
             Future<DocumentNodeState> node = executor.submit(() ->
                     store.getNode(Path.fromString("/a"), parent.getLastRevision()));
-            Assert.assertNotNull("Node read must complete while children load is paused: " + caffeine,
+            Assert.assertNotNull("Node read must complete while children load is paused",
                     node.get(5, TimeUnit.SECONDS));
             documents.release.countDown();
             Assert.assertTrue(children.get(10, TimeUnit.SECONDS).children.contains("a"));
@@ -87,6 +103,18 @@ public class DocumentCacheConcurrencyTest {
             Assert.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
             store.dispose();
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void persistChildren(DocumentNodeStore store, DocumentNodeState parent) throws Exception {
+        Object childrenCache = store.getNodeChildrenCache();
+        Field map = childrenCache.getClass().getDeclaredField("map");
+        map.setAccessible(true);
+        Map<NamePathRev, DocumentNodeState.Children> persistentChildren =
+                (Map<NamePathRev, DocumentNodeState.Children>) map.get(childrenCache);
+        DocumentNodeState.Children children = new DocumentNodeState.Children();
+        children.children.add("a");
+        persistentChildren.put(new NamePathRev("", parent.getPath(), parent.getLastRevision()), children);
     }
 
     private static final class PausingDocumentStore extends MemoryDocumentStore {

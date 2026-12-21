@@ -132,6 +132,17 @@ public class CaffeineNodeCacheTest {
         Assert.assertSame(value, persisted.get(entry));
     }
 
+    @Test
+    public void loaderComputedDiffIsPersistedOnEviction() throws Exception {
+        initialize(10);
+        Assert.assertNull(cache.getIfPresent(entry));
+        PersistentCache.putLoadedIfAbsent(cache, entry, value);
+        PersistentCache.putLoadedIfAbsent(cache, entry, new StringValue("another result"));
+        cache.setMaximumWeight(0);
+        drainWrites();
+        Assert.assertSame(value, persisted.get(entry));
+    }
+
     /** Explicit removal and replacement must not be treated as size eviction. */
     @Test
     public void explicitRemovalAndReplacementDoNotPersistEntries() throws Exception {

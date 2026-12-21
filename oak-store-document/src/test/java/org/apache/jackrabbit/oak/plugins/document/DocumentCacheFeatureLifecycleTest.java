@@ -31,6 +31,7 @@ import javax.sql.DataSource;
 import org.apache.jackrabbit.oak.cache.CacheValue;
 import org.apache.jackrabbit.oak.cache.api.Cache;
 import org.apache.jackrabbit.oak.cache.impl.caffeine.CaffeineCacheAdapter;
+import org.apache.jackrabbit.oak.cache.impl.lirs.LirsLoadingCacheAdapter;
 import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.spi.toggle.FeatureToggle;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
@@ -78,15 +79,16 @@ public class DocumentCacheFeatureLifecycleTest {
             Assert.assertTrue(existing instanceof CaffeineCacheAdapter);
             Cache<CacheValue, NodeDocument> newlyConstructed = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
                     .buildDocumentCache(new MemoryDocumentStore());
-            Assert.assertEquals("LirsLoadingCacheAdapter", newlyConstructed.getClass().getSimpleName());
+            Class<?> fallbackCache = Boolean.getBoolean("oak.documentMK.guavaCache")
+                    ? CaffeineCacheAdapter.class : LirsLoadingCacheAdapter.class;
+            Assert.assertEquals(fallbackCache, newlyConstructed.getClass());
             MockOsgi.deactivate(service, context.bundleContext());
             service = null;
             Assert.assertFalse(Arrays.stream(context.getServices(FeatureToggle.class, null))
                     .anyMatch(candidate -> DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE.equals(candidate.getName())));
             service = activateService();
             Assert.assertFalse(toggle().isEnabled());
-            Assert.assertEquals("LirsLoadingCacheAdapter",
-                    context.getService(DocumentNodeStore.class).getNodeCache().getClass().getSimpleName());
+            Assert.assertEquals(fallbackCache, context.getService(DocumentNodeStore.class).getNodeCache().getClass());
         } finally {
             if (service != null) {
                 MockOsgi.deactivate(service, context.bundleContext());

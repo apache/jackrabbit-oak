@@ -562,6 +562,17 @@ public class PersistentCache implements Broadcaster.Listener {
         ((Buffer)buff).position(end);
     }
     
+    /** Inserts an already loaded value, retaining eviction metadata for ordered persistent writes. */
+    public static <K extends CacheValue, V extends CacheValue> void putLoadedIfAbsent(
+            Cache<K, V> cache, K key, V value) {
+        Objects.requireNonNull(value);
+        if (cache instanceof NodeCache<K, V> nodeCache) {
+            nodeCache.putLoadedIfAbsent(key, value);
+        } else {
+            cache.asMap().putIfAbsent(key, value);
+        }
+    }
+
     public static PersistentCacheStats getPersistentCacheStats(Cache<?, ?> cache) {
         if (cache instanceof NodeCache) {
             return ((NodeCache<?, ?>) cache).getPersistentCacheStats();

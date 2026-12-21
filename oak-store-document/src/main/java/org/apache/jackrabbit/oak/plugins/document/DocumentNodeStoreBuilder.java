@@ -1057,7 +1057,7 @@ public class DocumentNodeStoreBuilder<T extends DocumentNodeStoreBuilder<T>> {
             p = getPersistentCache();
         }
         if (p != null) {
-            cache = caffeineCacheEnabled.get()
+            cache = isCaffeineCacheEnabled()
                     ? p.wrapWithOrderedEvictions(docNodeStore, docStore, cache, cacheType, statisticsProvider)
                     : p.wrap(docNodeStore, docStore, cache, cacheType, statisticsProvider);
             if (cache instanceof EvictionListener) {
@@ -1106,7 +1106,7 @@ public class DocumentNodeStoreBuilder<T extends DocumentNodeStoreBuilder<T>> {
             long maxWeight,
             final Set<EvictionListener<K, V>> listeners) {
         // do not use LIRS cache when maxWeight is zero (OAK-6953)
-        boolean caffeine = caffeineCacheEnabled.get();
+        boolean caffeine = isCaffeineCacheEnabled();
         if (maxWeight > 0 && !caffeine && LIRS_CACHE) {
             return CacheLIRS.<K, V>newBuilder()
                     .module(module)
@@ -1137,6 +1137,10 @@ public class DocumentNodeStoreBuilder<T extends DocumentNodeStoreBuilder<T>> {
             });
         }
         return builder.build();
+    }
+
+    boolean isCaffeineCacheEnabled() {
+        return caffeineCacheEnabled.get();
     }
 
     /**

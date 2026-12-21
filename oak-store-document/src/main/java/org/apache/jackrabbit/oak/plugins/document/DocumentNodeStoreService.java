@@ -331,8 +331,6 @@ public class DocumentNodeStoreService {
             }
             throw e;
         }
-
-        registerNodeStoreIfPossible();
     }
 
     private void registerNodeStoreIfPossible() throws IOException {

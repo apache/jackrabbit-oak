@@ -311,6 +311,17 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
         return memCache.asMap();
     }
 
+    void putLoadedIfAbsent(K key, V value) {
+        if (writeQueueLock == null) {
+            memCache.asMap().putIfAbsent(key, value);
+        } else {
+            memCache.get(key, k -> {
+                memCacheMetadata.increment(k);
+                return value;
+            });
+        }
+    }
+
     @Override
     public void cleanUp() {
         memCache.cleanUp();
@@ -353,17 +364,22 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
     @Override
     public void evicted(K key, V value, EvictionCause cause) {
         if (async && Objects.nonNull(cause) && EVICTION_CAUSES.contains(cause) && value != null) {
+            boolean queued;
             if (writeQueueLock == null) {
                 // Preserve legacy persistence when metadata is missing, for example after cleanUp().
-                enqueueEviction(key, value, memCacheMetadata.remove(key));
+                queued = enqueueEviction(key, value, memCacheMetadata.remove(key));
             } else {
                 synchronized (writeQueueLock) {
                     CacheMetadata.MetadataEntry metadata = memCacheMetadata.remove(key);
                     // Invalidation may have removed the metadata before this callback ran.
-                    if (metadata != null) {
-                        enqueueEviction(key, value, metadata);
-                    }
+                    queued = metadata != null && enqueueEviction(key, value, metadata);
                 }
+            }
+            if (queued) {
+                long memory = key == null ? 0L : keyType.getMemory(key);
+                memory += valueType.getMemory(value);
+                stats.markBytesWritten(memory);
+                stats.markPut();
             }
         }
     }
@@ -376,7 +392,7 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
         return Collections.unmodifiableMap(map);
     }
 
-    private void enqueueEviction(K key, V value, CacheMetadata.MetadataEntry metadata) {
+    private boolean enqueueEviction(K key, V value, CacheMetadata.MetadataEntry metadata) {
         if (metadata != null && metadata.isReadFromPersistentCache()) {
             stats.markPutRejectedAlreadyPersisted();
         } else if (metadata != null && metadata.getAccessCount() < 1) {
@@ -384,12 +400,10 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
         } else if (!type.shouldCache(nodeStore, key)) {
             stats.markPutRejectedAsCachedInSecondary();
         } else if (writeQueue.addPut(key, value)) {
-            long memory = key == null ? 0L : keyType.getMemory(key);
-            memory += valueType.getMemory(value);
-            stats.markBytesWritten(memory);
-            stats.markPut();
+            return true;
         } else {
             stats.markPutRejectedQueueFull();
         }
+        return false;
     }
 }
