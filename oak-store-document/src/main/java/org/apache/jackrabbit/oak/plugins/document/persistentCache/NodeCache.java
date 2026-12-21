@@ -59,6 +59,8 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
     private final DataType keyType;
     private final DataType valueType;
     private final CacheMetadata<K> memCacheMetadata;
+    // Synchronous Caffeine callbacks can race with invalidations on other threads; order their async queue writes.
+    private final Object writeQueueLock = new Object();
     private final DocumentNodeStore nodeStore;
     private final boolean async;
     CacheWriteQueue<K, V> writeQueue;
@@ -259,11 +261,15 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
 
     @Override
     public void invalidate(K key) {
+        // Caffeine may run a pending callback here; invalidate before acquiring writeQueueLock to avoid deadlock.
         memCache.invalidate(key);
-        memCacheMetadata.remove(key);
         if (async) {
-            writeQueue.addInvalidate(singleton(key));
+            synchronized (writeQueueLock) {
+                memCacheMetadata.remove(key);
+                writeQueue.addInvalidate(singleton(key));
+            }
         } else {
+            memCacheMetadata.remove(key);
             write(key, null);
         }
         broadcast(key, null);
@@ -341,29 +347,35 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
     @Override
     public void evicted(K key, V value, EvictionCause cause) {
         if (async && Objects.nonNull(cause) && EVICTION_CAUSES.contains(cause) && value != null) {
-            CacheMetadata.MetadataEntry metadata = memCacheMetadata.remove(key);
-            boolean qualifiesToPersist = true;
-            if (metadata != null && metadata.isReadFromPersistentCache()) {
-                qualifiesToPersist = false;
-                stats.markPutRejectedAlreadyPersisted();
-            } else if (metadata != null && metadata.getAccessCount() < 1) {
-                qualifiesToPersist = false;
-                stats.markPutRejectedEntryNotUsed();
-            } else if (!type.shouldCache(nodeStore, key)){
-                qualifiesToPersist = false;
-                stats.markPutRejectedAsCachedInSecondary();
-            }
+            synchronized (writeQueueLock) {
+                CacheMetadata.MetadataEntry metadata = memCacheMetadata.remove(key);
+                if (metadata == null) {
+                    // Invalidation already removed this entry; do not persist a delayed stale eviction.
+                    return;
+                }
+                boolean qualifiesToPersist = true;
+                if (metadata.isReadFromPersistentCache()) {
+                    qualifiesToPersist = false;
+                    stats.markPutRejectedAlreadyPersisted();
+                } else if (metadata.getAccessCount() < 1) {
+                    qualifiesToPersist = false;
+                    stats.markPutRejectedEntryNotUsed();
+                } else if (!type.shouldCache(nodeStore, key)) {
+                    qualifiesToPersist = false;
+                    stats.markPutRejectedAsCachedInSecondary();
+                }
 
-            if (qualifiesToPersist) {
-                boolean addedToQueue = writeQueue.addPut(key, value);
-                if (addedToQueue) {
-                    long memory = 0L;
-                    memory += (key == null ? 0L : keyType.getMemory(key));
-                    memory += (value == null ? 0L : valueType.getMemory(value));
-                    stats.markBytesWritten(memory);
-                    stats.markPut();
-                } else {
-                    stats.markPutRejectedQueueFull();
+                if (qualifiesToPersist) {
+                    boolean addedToQueue = writeQueue.addPut(key, value);
+                    if (addedToQueue) {
+                        long memory = 0L;
+                        memory += (key == null ? 0L : keyType.getMemory(key));
+                        memory += (value == null ? 0L : valueType.getMemory(value));
+                        stats.markBytesWritten(memory);
+                        stats.markPut();
+                    } else {
+                        stats.markPutRejectedQueueFull();
+                    }
                 }
             }
         }

@@ -313,6 +313,7 @@ public class DocumentNodeStoreService {
         cancelInvalidationFeature = Feature.newFeature(FT_NAME_CANCEL_INVALIDATION, whiteboard);
         docStoreAvoidMergeLockFeature = Feature.newFeature(FT_NAME_AVOID_MERGE_LOCK, whiteboard);
         prevNoPropCacheFeature = Feature.newFeature(FT_NAME_PREV_NO_PROP_CACHE, whiteboard);
+        legacyUnresolvedLastRevFeature = Feature.newFeature(FT_NAME_LEGACY_UNRESOLVED_LAST_REV, whiteboard);
         // Preserve the selected opt-in across the restart needed to change cache implementations.
         addRegistration(whiteboard.register(FeatureToggle.class,
                 new FeatureToggle(DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE,
@@ -330,7 +331,6 @@ public class DocumentNodeStoreService {
             }
             throw e;
         }
-        legacyUnresolvedLastRevFeature = Feature.newFeature(FT_NAME_LEGACY_UNRESOLVED_LAST_REV, whiteboard);
 
         registerNodeStoreIfPossible();
     }

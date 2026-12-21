@@ -72,6 +72,7 @@ public class DocumentNodeStoreServiceTest {
     @Before
     public void setUp() throws  Exception {
         assumeTrue(MongoUtils.isAvailable());
+        MongoUtils.dropCollections(MongoUtils.DB);
         context.registerService(StatisticsProvider.class, StatisticsProvider.NOOP);
         context.registerInjectActivateService(preset);
         MockOsgi.injectServices(service, context.bundleContext());

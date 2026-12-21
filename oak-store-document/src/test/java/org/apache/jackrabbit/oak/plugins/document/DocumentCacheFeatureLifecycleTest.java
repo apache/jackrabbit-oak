@@ -157,7 +157,15 @@ public class DocumentCacheFeatureLifecycleTest {
         }).when(activationContext).getBundleContext();
         try {
             service.activate(activationContext, configuration);
-            Assert.assertNotNull(context.getService(DocumentNodeStore.class));
+            DocumentNodeStore store = context.getService(DocumentNodeStore.class);
+            Assert.assertNotNull(store);
+            FeatureToggle legacyToggle = Arrays.stream(context.getServices(FeatureToggle.class, null))
+                    .filter(candidate -> DocumentNodeStoreService.FT_NAME_LEGACY_UNRESOLVED_LAST_REV
+                            .equals(candidate.getName()))
+                    .findFirst().orElseThrow(() -> new AssertionError("Legacy feature toggle is not registered"));
+            legacyToggle.setEnabled(true);
+            Assert.assertTrue("The store must use the feature created before its activation",
+                    store.isLegacyUnresolvedLastRev());
             try (Connection connection = dataSource.getConnection();
                     ResultSet tables = connection.getMetaData().getTables(null, null, "NODES", null)) {
                 Assert.assertTrue("The configured RDB data source must contain the node table", tables.next());
