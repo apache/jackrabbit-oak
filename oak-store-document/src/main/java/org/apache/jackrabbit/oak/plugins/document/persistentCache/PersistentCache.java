@@ -17,6 +17,7 @@
 package org.apache.jackrabbit.oak.plugins.document.persistentCache;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -207,6 +208,10 @@ public class PersistentCache implements Broadcaster.Listener {
                 }
             }
             writeStore = createMapFactory(writeGeneration, false, true);
+            if (writeStore == null) {
+                // An incompatible file could not be removed. Start with the next generation.
+                writeStore = createMapFactory(++writeGeneration, false, false);
+            }
             initBroadcast(broadcast);
 
             writeDispatcher = new CacheActionDispatcher();
@@ -252,7 +257,7 @@ public class PersistentCache implements Broadcaster.Listener {
 
             final String fileName = getFileName(generation);
             MVStore store;
-            boolean discarded;
+            boolean skipped;
             
             @Override
             void openStore() {
@@ -305,15 +310,10 @@ public class PersistentCache implements Broadcaster.Listener {
                         if (!canRebuild || !isUnsupportedFormat(e)) {
                             throw e;
                         }
-                        Path file = Path.of(fileName);
-                        if (!Files.isWritable(file)) {
-                            throw e;
-                        }
-                        Files.delete(file);
-                        LOG.warn("Discarded incompatible persistent cache generation {}: {}", fileName, e.getMessage());
-                        if (readOnly) {
+                        boolean removed = removeIncompatibleGeneration(Path.of(fileName), e);
+                        if (readOnly || !removed) {
                             // Only the write generation needs to be recreated.
-                            discarded = true;
+                            skipped = true;
                             return;
                         }
                         store = builder.open();
@@ -392,7 +392,22 @@ public class PersistentCache implements Broadcaster.Listener {
         }
         CacheMapFactory f = new CacheMapFactory();
         f.openStore(rebuildOnOpen);
-        return f.discarded ? null : f;
+        return f.skipped ? null : f;
+    }
+
+    private static boolean removeIncompatibleGeneration(Path file, MVStoreException failure) {
+        if (!Files.isWritable(file)) {
+            LOG.warn("Skipping read-only incompatible persistent cache generation {}: {}", file, failure.getMessage());
+            return false;
+        }
+        try {
+            Files.delete(file);
+        } catch (IOException e) {
+            LOG.warn("Skipping incompatible persistent cache generation that could not be removed: {}", file, e);
+            return false;
+        }
+        LOG.warn("Discarded incompatible persistent cache generation {}: {}", file, failure.getMessage());
+        return true;
     }
 
     private static boolean isUnsupportedFormat(Throwable failure) {

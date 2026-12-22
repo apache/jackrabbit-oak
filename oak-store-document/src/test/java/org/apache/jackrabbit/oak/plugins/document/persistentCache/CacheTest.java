@@ -22,9 +22,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 
@@ -59,10 +61,7 @@ public class CacheTest {
         File directory = temporaryFolder.newFolder();
         var oldReadGeneration = new File(directory, "cache-0.data").toPath();
         var oldWriteGeneration = new File(directory, "cache-1.data").toPath();
-        // H2 2.1.214 wrote this format-2 store with the map "test" and entry "key" -> "old".
-        try (InputStream fixture = getClass().getResourceAsStream("mvstore-format-2.data")) {
-            Files.copy(fixture, oldReadGeneration);
-        }
+        copyFormat2Cache(oldReadGeneration.toFile());
         Files.copy(oldReadGeneration, oldWriteGeneration);
         var unrelatedFile = new File(directory, "repository.mv.db").toPath();
         Files.writeString(unrelatedFile, "untouched");
@@ -107,6 +106,45 @@ public class CacheTest {
             assertEquals(0, cache.getExceptionCount());
         } finally {
             restarted.dispose();
+        }
+    }
+
+    @Test
+    public void replacesReadOnlyIncompatibleWriteGenerationOnRestart() throws Exception {
+        File directory = temporaryFolder.newFolder();
+        File oldGeneration = new File(directory, "cache-0.data");
+        copyFormat2Cache(oldGeneration);
+        try {
+            assumeTrue("The filesystem must support a read-only file in a writable directory",
+                    Files.isWritable(directory.toPath()) && oldGeneration.setReadOnly()
+                            && !Files.isWritable(oldGeneration.toPath()));
+
+            PersistentCache upgraded = new PersistentCache(directory.getAbsolutePath());
+            try {
+                upgraded.<String, String>openMap(1, "test", null).put("key", "rebuilt");
+                assertEquals(0, upgraded.getExceptionCount());
+            } finally {
+                upgraded.close();
+            }
+
+            PersistentCache restarted = new PersistentCache(directory.getAbsolutePath());
+            try {
+                assertEquals("rebuilt", restarted.<String, String>openMap(1, "test", null).get("key"));
+                assertEquals(0, restarted.getExceptionCount());
+                assertTrue(oldGeneration.exists());
+                assertFalse(Files.isWritable(oldGeneration.toPath()));
+            } finally {
+                restarted.close();
+            }
+        } finally {
+            oldGeneration.setWritable(true);
+        }
+    }
+
+    private void copyFormat2Cache(File destination) throws IOException {
+        // H2 2.1.214 wrote this format-2 store with the map "test" and entry "key" -> "old".
+        try (InputStream fixture = getClass().getResourceAsStream("mvstore-format-2.data")) {
+            Files.copy(fixture, destination.toPath());
         }
     }
 

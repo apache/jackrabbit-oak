@@ -127,15 +127,21 @@ caches do not have meaningful values. These are: `totalLoadTime`,
 
 Internally, the persistent cache uses a key-value store 
 (basically a java.util.Map), which is persisted to disk.
-The current key-value store backend is the [H2 MVStore](http://www.h2database.com/html/mvstore.html).
-This library is only needed if the persistent cache is configured.
-Version 1.4.185 or newer is needed.
+The persistent cache uses [H2 MVStore](https://www.h2database.com/html/mvstore.html).
+When the persistent cache is enabled, use the H2 version supplied or expected by your
+Oak release. For OSGi, deploy the matching H2 bundle alongside `oak-store-document`.
+Oak builds that use H2 2.2.224 have this dependency:
 
     <dependency>
         <groupId>com.h2database</groupId>
-        <artifactId>h2-mvstore</artifactId>
-        <version>1.4.185</version>
+        <artifactId>h2</artifactId>
+        <version>2.2.224</version>
     </dependency>
+
+When H2 rejects a cache file's format during startup, Oak logs the affected generation
+and rebuilds the cache from the DocumentStore as data is accessed. If Oak cannot remove
+an incompatible file, it skips that file and uses a new generation when necessary.
+An H2 JDBC database used as the DocumentStore requires a separate database migration.
 
 
 
