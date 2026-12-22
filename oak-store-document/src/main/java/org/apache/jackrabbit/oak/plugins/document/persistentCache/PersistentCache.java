@@ -253,146 +253,157 @@ public class PersistentCache implements Broadcaster.Listener {
     
     private MapFactory createMapFactory(final int generation, final boolean readOnly,
                                         final boolean rebuildOnOpen) {
-        class CacheMapFactory extends MapFactory {
+        CacheMapFactory factory = new CacheMapFactory(getFileName(generation), readOnly);
+        factory.openStore(rebuildOnOpen);
+        return factory.skipped ? null : factory;
+    }
 
-            final String fileName = getFileName(generation);
-            MVStore store;
-            boolean skipped;
-            
-            @Override
-            void openStore() {
-                openStore(false);
-            }
+    private final class CacheMapFactory extends MapFactory {
 
-            void openStore(boolean rebuildUnsupportedFormat) {
-                if (store != null) {
-                    return;
-                }
-                MVStore.Builder builder = new MVStore.Builder();
-                try {
-                    if (compress) {
-                        builder.compress();
-                    }
-                    if (manualCommit) {
-                        builder.autoCommitDisabled();
-                    }
-                    if (fileName != null) {
-                        builder.fileName(fileName);
-                    }
-                    if (memCache >= 0) {
-                        builder.cacheSize(memCache);
-                    }
-                    if (readOnly) {
-                        builder.readOnly();
-                    }
-                    if (maxSizeMB < 10) {
-                        builder.cacheSize(maxSizeMB);
-                    }
-                    if (autoCompact >= 0) {
-                        builder.autoCompactFillRate(autoCompact);
-                    }
-                    boolean canRebuild = rebuildUnsupportedFormat && fileName != null;
-                    builder.backgroundExceptionHandler(new Thread.UncaughtExceptionHandler() {
-                        @Override
-                        public void uncaughtException(Thread t, Throwable e) {
-                            if (canRebuild && store == null && isUnsupportedFormat(e)) {
-                                // H2 also reports this exception before throwing it from open().
-                                return;
-                            }
-                            exceptionCount++;
-                            LOG.debug("Error in the background thread of the persistent cache", e);
-                            LOG.warn("Error in the background thread of the persistent cache: " + e);
-                        }
-                    });
-                    try {
-                        store = builder.open();
-                    } catch (MVStoreException e) {
-                        if (!canRebuild || !isUnsupportedFormat(e)) {
-                            throw e;
-                        }
-                        boolean removed = removeIncompatibleGeneration(Path.of(fileName), e);
-                        if (readOnly || !removed) {
-                            // Only the write generation needs to be recreated.
-                            skipped = true;
-                            return;
-                        }
-                        store = builder.open();
-                    }
-                    if (appendOnly) {
-                        store.setReuseSpace(false);
-                    }
-                } catch (Exception e) {
-                    exceptionCount++;
-                    LOG.warn("Could not open the store " + fileName, e);
-                }
-            }
-            
-            @Override
-            synchronized void closeStore() {
-                if (store == null) {
-                    return;
-                }
-                boolean compact = compactOnClose;
-                try {
-                    if (store.getFileStore().isReadOnly()) {
-                        compact = false;
-                    }
-                    // clear the interrupted flag, if set
-                    Thread.interrupted();
-                    store.close();
-                } catch (Exception e) {
-                    exceptionCount++;
-                    LOG.debug("Could not close the store", e);
-                    LOG.warn("Could not close the store: " + e);
-                    store.closeImmediately();
-                }
-                if (compact) {
-                    try {
-                        MVStoreTool.compact(fileName, true);
-                    } catch (Exception e) {
-                        exceptionCount++;
-                        LOG.debug("Could not compact the store", e);
-                        LOG.warn("Could not compact the store: " + e);
-                    }
-                }
-                store = null;
-            }
+        private final String fileName;
+        private final boolean readOnly;
+        private MVStore store;
+        private boolean skipped;
 
-            @Override
-            <K, V> Map<K, V> openMap(String name, Builder<K, V> builder) {
-                try {
-                    if (builder == null) {
-                        return store.openMap(name);
-                    }
-                    return store.openMap(name, builder);
-                } catch (Exception e) {
-                    exceptionCount++;
-                    LOG.warn("Could not open the map", e);
-                    return null;
-                }
-            }
+        private CacheMapFactory(String fileName, boolean readOnly) {
+            this.fileName = fileName;
+            this.readOnly = readOnly;
+        }
 
-            @Override
-            long getFileSize() {
-                try {
-                    if (store == null) {
-                        return 0;
-                    }
-                    FileStore fs = store.getFileStore();
-                    if (fs == null) {
-                        return 0;
-                    }
-                    return fs.size();
-                } catch (Exception e) {
-                    exceptionCount++;
-                    LOG.warn("Could not retrieve the map size", e);
-                    return 0;
+        @Override
+        void openStore() {
+            openStore(false);
+        }
+
+        private void openStore(boolean rebuildUnsupportedFormat) {
+            if (store != null) {
+                return;
+            }
+            boolean canRebuild = rebuildUnsupportedFormat && fileName != null;
+            try {
+                store = openOrRebuild(configureBuilder(canRebuild), canRebuild);
+                if (store != null && appendOnly) {
+                    store.setReuseSpace(false);
                 }
+            } catch (Exception e) {
+                exceptionCount++;
+                LOG.warn("Could not open the store " + fileName, e);
             }
         }
-        CacheMapFactory f = new CacheMapFactory();
-        f.openStore(rebuildOnOpen);
-        return f.skipped ? null : f;
+
+        private MVStore.Builder configureBuilder(boolean canRebuild) {
+            MVStore.Builder builder = new MVStore.Builder();
+            if (compress) {
+                builder.compress();
+            }
+            if (manualCommit) {
+                builder.autoCommitDisabled();
+            }
+            if (fileName != null) {
+                builder.fileName(fileName);
+            }
+            if (memCache >= 0) {
+                builder.cacheSize(memCache);
+            }
+            if (readOnly) {
+                builder.readOnly();
+            }
+            if (maxSizeMB < 10) {
+                builder.cacheSize(maxSizeMB);
+            }
+            if (autoCompact >= 0) {
+                builder.autoCompactFillRate(autoCompact);
+            }
+            return builder.backgroundExceptionHandler((thread, failure) -> {
+                if (canRebuild && store == null && isUnsupportedFormat(failure)) {
+                    // H2 also reports this exception before throwing it from open().
+                    return;
+                }
+                exceptionCount++;
+                LOG.debug("Error in the background thread of the persistent cache", failure);
+                LOG.warn("Error in the background thread of the persistent cache: " + failure);
+            });
+        }
+
+        private MVStore openOrRebuild(MVStore.Builder builder, boolean canRebuild) {
+            try {
+                return builder.open();
+            } catch (MVStoreException e) {
+                if (!canRebuild || !isUnsupportedFormat(e)) {
+                    throw e;
+                }
+                boolean removed = removeIncompatibleGeneration(Path.of(fileName), e);
+                if (readOnly || !removed) {
+                    // Only the write generation needs to be recreated.
+                    skipped = true;
+                    return null;
+                }
+                return builder.open();
+            }
+        }
+
+        @Override
+        synchronized void closeStore() {
+            if (store == null) {
+                return;
+            }
+            boolean compact = compactOnClose;
+            try {
+                if (store.getFileStore().isReadOnly()) {
+                    compact = false;
+                }
+                // clear the interrupted flag, if set
+                Thread.interrupted();
+                store.close();
+            } catch (Exception e) {
+                exceptionCount++;
+                LOG.debug("Could not close the store", e);
+                LOG.warn("Could not close the store: " + e);
+                store.closeImmediately();
+            }
+            if (compact) {
+                try {
+                    MVStoreTool.compact(fileName, true);
+                } catch (Exception e) {
+                    exceptionCount++;
+                    LOG.debug("Could not compact the store", e);
+                    LOG.warn("Could not compact the store: " + e);
+                }
+            }
+            store = null;
+        }
+
+        @Override
+        <K, V> Map<K, V> openMap(String name, Builder<K, V> builder) {
+            try {
+                if (builder == null) {
+                    return store.openMap(name);
+                }
+                return store.openMap(name, builder);
+            } catch (Exception e) {
+                exceptionCount++;
+                LOG.warn("Could not open the map", e);
+                return null;
+            }
+        }
+
+        @Override
+        long getFileSize() {
+            try {
+                if (store == null) {
+                    return 0;
+                }
+                FileStore fs = store.getFileStore();
+                if (fs == null) {
+                    return 0;
+                }
+                return fs.size();
+            } catch (Exception e) {
+                exceptionCount++;
+                LOG.warn("Could not retrieve the map size", e);
+                return 0;
+            }
+        }
     }
 
     private static boolean removeIncompatibleGeneration(Path file, MVStoreException failure) {

@@ -49,12 +49,13 @@ relative to the `repository.home` directory. If no repository home directory is
 configured, the directory is relative to the current working directory. Oak
 versions prior to 1.6 always resolve to the current working directory and ignore
 the `repository.home` configuration.
-By default, there are at most two files (two generations) with the name "cache-x.data", 
-where x is an incrementing number (0, 1,...). 
-A file is at most 1 GB by default. 
-If the file is larger, the next file is created, and if there are more than two files, 
-the oldest one is removed.
-If data from the older file is accessed, it is copied to the latest file.
+Oak uses up to two active cache generations in files named `cache-x.data`,
+where x is an incrementing number (0, 1,...).
+When the write generation exceeds the default 1 GB limit, Oak creates the next
+generation. If two generations were already active, Oak retires the oldest one.
+Read-only or otherwise undeletable cache files can remain on disk alongside the
+active generations.
+If data from the older active generation is accessed, it is copied to the latest file.
 That way, data that is not recently read will eventually be removed.
 
 The following other configuration options are available:
