@@ -19,6 +19,8 @@ package org.apache.jackrabbit.oak.plugins.document.persistentCache;
 import java.io.File;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -36,10 +38,12 @@ import org.apache.jackrabbit.oak.plugins.document.persistentCache.async.CacheAct
 import org.apache.jackrabbit.oak.plugins.document.persistentCache.broadcast.Broadcaster;
 import org.apache.jackrabbit.oak.plugins.document.persistentCache.broadcast.InMemoryBroadcaster;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
+import org.h2.mvstore.DataUtils;
 import org.h2.mvstore.FileStore;
 import org.h2.mvstore.MVMap;
 import org.h2.mvstore.MVMap.Builder;
 import org.h2.mvstore.MVStore;
+import org.h2.mvstore.MVStoreException;
 import org.h2.mvstore.MVStoreTool;
 import org.h2.mvstore.WriteBuffer;
 import org.slf4j.Logger;
@@ -149,7 +153,7 @@ public class PersistentCache implements Broadcaster.Listener {
         if (dir.length() == 0) {
             readGeneration = -1;
             writeGeneration = 0;
-            writeStore = createMapFactory(writeGeneration, false);
+            writeStore = createMapFactory(writeGeneration, false, false);
             return;
         }
         File dr = new File(dir);
@@ -197,9 +201,12 @@ public class PersistentCache implements Broadcaster.Listener {
             readGeneration = generations.size() > 1 ? generations.first() : -1;
             writeGeneration = generations.size() > 0 ? generations.last() : 0;
             if (readGeneration >= 0) {
-                readStore = createMapFactory(readGeneration, true);
+                readStore = createMapFactory(readGeneration, true, true);
+                if (readStore == null) {
+                    readGeneration = -1;
+                }
             }
-            writeStore = createMapFactory(writeGeneration, false);
+            writeStore = createMapFactory(writeGeneration, false, true);
             initBroadcast(broadcast);
 
             writeDispatcher = new CacheActionDispatcher();
@@ -239,14 +246,20 @@ public class PersistentCache implements Broadcaster.Listener {
         return directory + "/" + FILE_PREFIX + generation + FILE_SUFFIX;
     }
     
-    private MapFactory createMapFactory(final int generation, final boolean readOnly) {
-        MapFactory f = new MapFactory() {
-            
+    private MapFactory createMapFactory(final int generation, final boolean readOnly,
+                                        final boolean rebuildOnOpen) {
+        class CacheMapFactory extends MapFactory {
+
             final String fileName = getFileName(generation);
             MVStore store;
+            boolean discarded;
             
             @Override
             void openStore() {
+                openStore(false);
+            }
+
+            void openStore(boolean rebuildUnsupportedFormat) {
                 if (store != null) {
                     return;
                 }
@@ -273,15 +286,38 @@ public class PersistentCache implements Broadcaster.Listener {
                     if (autoCompact >= 0) {
                         builder.autoCompactFillRate(autoCompact);
                     }
+                    boolean canRebuild = rebuildUnsupportedFormat && fileName != null;
                     builder.backgroundExceptionHandler(new Thread.UncaughtExceptionHandler() {
                         @Override
                         public void uncaughtException(Thread t, Throwable e) {
+                            if (canRebuild && store == null && isUnsupportedFormat(e)) {
+                                // H2 also reports this exception before throwing it from open().
+                                return;
+                            }
                             exceptionCount++;
                             LOG.debug("Error in the background thread of the persistent cache", e);
                             LOG.warn("Error in the background thread of the persistent cache: " + e);
                         }
                     });
-                    store = builder.open();
+                    try {
+                        store = builder.open();
+                    } catch (MVStoreException e) {
+                        if (!canRebuild || !isUnsupportedFormat(e)) {
+                            throw e;
+                        }
+                        Path file = Path.of(fileName);
+                        if (!Files.isWritable(file)) {
+                            throw e;
+                        }
+                        Files.delete(file);
+                        LOG.warn("Discarded incompatible persistent cache generation {}: {}", fileName, e.getMessage());
+                        if (readOnly) {
+                            // Only the write generation needs to be recreated.
+                            discarded = true;
+                            return;
+                        }
+                        store = builder.open();
+                    }
                     if (appendOnly) {
                         store.setReuseSpace(false);
                     }
@@ -353,9 +389,14 @@ public class PersistentCache implements Broadcaster.Listener {
                     return 0;
                 }
             }
-        };
-        f.openStore();
-        return f;
+        }
+        CacheMapFactory f = new CacheMapFactory();
+        f.openStore(rebuildOnOpen);
+        return f.discarded ? null : f;
+    }
+
+    private static boolean isUnsupportedFormat(Throwable failure) {
+        return failure instanceof MVStoreException e && e.getErrorCode() == DataUtils.ERROR_UNSUPPORTED_FORMAT;
     }
     
     public void close() {
@@ -462,7 +503,7 @@ public class PersistentCache implements Broadcaster.Listener {
             MapFactory oldRead = readStore;
             readStore = writeStore;
             readGeneration = writeGeneration;
-            MapFactory w = createMapFactory(writeGeneration + 1, false);
+            MapFactory w = createMapFactory(writeGeneration + 1, false, false);
             writeStore = w;
             writeGeneration++;
             for (GenerationCache c : caches.values()) {

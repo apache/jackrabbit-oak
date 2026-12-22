@@ -20,25 +20,95 @@ package org.apache.jackrabbit.oak.plugins.document.persistentCache;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.file.Files;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.jackrabbit.oak.cache.CacheLIRS;
 import org.apache.jackrabbit.oak.cache.api.Cache;
 import org.apache.jackrabbit.oak.commons.junit.LogCustomizer;
+import org.apache.jackrabbit.oak.plugins.document.DocumentNodeStore;
+import org.apache.jackrabbit.oak.plugins.document.DocumentNodeStoreBuilder;
 import org.apache.jackrabbit.oak.plugins.document.Path;
 import org.apache.jackrabbit.oak.plugins.document.PathRev;
 import org.apache.jackrabbit.oak.plugins.document.Revision;
 import org.apache.jackrabbit.oak.plugins.document.RevisionVector;
+import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.plugins.document.util.StringValue;
+import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
+import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
+import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.slf4j.event.Level;
 
 public class CacheTest {
+
+    @Rule
+    public final TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @Test
+    public void rebuildsIncompatibleCacheGenerationsOnRestart() throws Exception {
+        File directory = temporaryFolder.newFolder();
+        var oldReadGeneration = new File(directory, "cache-0.data").toPath();
+        var oldWriteGeneration = new File(directory, "cache-1.data").toPath();
+        // H2 2.1.214 wrote this format-2 store with the map "test" and entry "key" -> "old".
+        try (InputStream fixture = getClass().getResourceAsStream("mvstore-format-2.data")) {
+            Files.copy(fixture, oldReadGeneration);
+        }
+        Files.copy(oldReadGeneration, oldWriteGeneration);
+        var unrelatedFile = new File(directory, "repository.mv.db").toPath();
+        Files.writeString(unrelatedFile, "untouched");
+
+        MemoryDocumentStore backend = new MemoryDocumentStore();
+        String cachePath = directory.getAbsolutePath();
+        DocumentNodeStoreBuilder<?> builder = new DocumentNodeStoreBuilder<>()
+                .setDocumentStore(backend).setAsyncDelay(0).setPersistentCache(null);
+        DocumentNodeStore beforeUpgrade = builder.build();
+        try {
+            NodeBuilder root = beforeUpgrade.getRoot().builder();
+            root.child("content");
+            beforeUpgrade.merge(root, EmptyHook.INSTANCE, CommitInfo.EMPTY);
+        } finally {
+            beforeUpgrade.dispose();
+        }
+
+        DocumentNodeStoreBuilder<?> upgradeBuilder = new DocumentNodeStoreBuilder<>()
+                .setDocumentStore(backend).setAsyncDelay(0).setPersistentCache(cachePath);
+        DocumentNodeStore upgraded = upgradeBuilder.build();
+        try {
+            assertTrue(upgraded.getRoot().hasChildNode("content"));
+            PersistentCache cache = upgradeBuilder.getPersistentCache();
+            CacheMap<String, String> map = cache.openMap(1, "test", null);
+            assertNull(map.get("key"));
+            map.put("key", "rebuilt");
+            assertEquals("rebuilt", map.get("key"));
+            assertFalse(Files.exists(oldReadGeneration));
+            assertEquals("untouched", Files.readString(unrelatedFile));
+            assertEquals(0, cache.getExceptionCount());
+        } finally {
+            upgraded.dispose();
+        }
+
+        DocumentNodeStoreBuilder<?> restartBuilder = new DocumentNodeStoreBuilder<>()
+                .setDocumentStore(backend).setAsyncDelay(0).setPersistentCache(cachePath);
+        DocumentNodeStore restarted = restartBuilder.build();
+        try {
+            assertTrue(restarted.getRoot().hasChildNode("content"));
+            PersistentCache cache = restartBuilder.getPersistentCache();
+            assertEquals("rebuilt", cache.<String, String>openMap(1, "test", null).get("key"));
+            assertEquals(0, cache.getExceptionCount());
+        } finally {
+            restarted.dispose();
+        }
+    }
 
     @Test
     public void recoverIfCorrupt() throws Exception {
