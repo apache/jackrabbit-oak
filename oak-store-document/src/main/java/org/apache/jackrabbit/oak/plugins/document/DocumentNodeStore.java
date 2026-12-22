@@ -1498,34 +1498,33 @@ public final class DocumentNodeStore
         // readChildren can warm the children cache from persistence while the query is in flight.
         CompletableFuture<DocumentNodeState.Children> load = new CompletableFuture<>();
         CompletableFuture<DocumentNodeState.Children> pending = childrenLoads.putIfAbsent(key, load);
-        if (pending != null) {
+        if (pending == null) {
             try {
-                return pending.join();
-            } catch (CompletionException e) {
-                if (e.getCause() instanceof RuntimeException failure) {
-                    throw failure;
-                }
-                if (e.getCause() instanceof Error failure) {
-                    throw failure;
-                }
-                throw e;
+                // Run inline while letting the future publish any failure to waiting readers.
+                load.completeAsync(() -> {
+                    // A previous load may have filled the cache after this reader missed.
+                    DocumentNodeState.Children cached = nodeChildrenCache.asMap().get(key);
+                    if (cached != null) {
+                        return cached;
+                    }
+                    DocumentNodeState.Children loaded = readChildren(parent, name, limit);
+                    return nodeChildrenCache.get(key, k -> loaded);
+                }, Runnable::run);
+            } finally {
+                childrenLoads.remove(key, load);
             }
         }
 
         try {
-            // Another load may have filled the cache between this reader's miss and registration.
-            children = nodeChildrenCache.asMap().get(key);
-            if (children == null) {
-                DocumentNodeState.Children loaded = readChildren(parent, name, limit);
-                children = nodeChildrenCache.get(key, k -> loaded);
+            return (pending == null ? load : pending).join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException failure) {
+                throw failure;
             }
-            load.complete(children);
-            return children;
-        } catch (RuntimeException | Error e) {
-            load.completeExceptionally(e);
+            if (e.getCause() instanceof Error failure) {
+                throw failure;
+            }
             throw e;
-        } finally {
-            childrenLoads.remove(key, load);
         }
     }
 

@@ -35,6 +35,7 @@ import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
+import org.awaitility.Awaitility;
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
@@ -79,6 +80,14 @@ public class DocumentCacheConcurrencyTest {
     public void failedSharedChildrenLoadCanBeRetried() throws Exception {
         PausingDocumentStore documents = new PausingDocumentStore();
         documents.queryFailure = new DocumentStoreException("Test children query failure");
+        verifyConcurrentChildrenReads(documents);
+    }
+
+    /** A fatal loader failure also reaches both readers and leaves the next load free to retry. */
+    @Test
+    public void sharedChildrenLoadErrorCanBeRetried() throws Exception {
+        PausingDocumentStore documents = new PausingDocumentStore();
+        documents.queryFailure = new AssertionError("Test children query error");
         verifyConcurrentChildrenReads(documents);
     }
 
@@ -137,21 +146,17 @@ public class DocumentCacheConcurrencyTest {
         }
     }
 
-    private static void awaitBlockedInChildrenRead(Thread reader) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() - deadline < 0) {
-            Thread.State state = reader.getState();
-            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING || state == Thread.State.BLOCKED) {
-                boolean readingChildren = Arrays.stream(reader.getStackTrace())
-                        .anyMatch(frame -> frame.getClassName().equals(DocumentNodeStore.class.getName())
-                                && frame.getMethodName().equals("getChildren"));
-                if (readingChildren) {
-                    return;
-                }
-            }
-            Thread.sleep(1);
-        }
-        Assert.fail("Second reader did not block while the first query was paused");
+    private static void awaitBlockedInChildrenRead(Thread reader) {
+        Awaitility.await("Second reader waiting while the first query is paused")
+                .atMost(5, TimeUnit.SECONDS)
+                .until(() -> {
+                    Thread.State state = reader.getState();
+                    return (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING
+                            || state == Thread.State.BLOCKED)
+                            && Arrays.stream(reader.getStackTrace())
+                                    .anyMatch(frame -> frame.getClassName().equals(DocumentNodeStore.class.getName())
+                                            && frame.getMethodName().equals("getChildren"));
+                });
     }
 
     private void verifyNodeReadDuringChildrenLoad(boolean persistentHit) throws Exception {
@@ -209,7 +214,7 @@ public class DocumentCacheConcurrencyTest {
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final AtomicInteger queryCount = new AtomicInteger();
-        private DocumentStoreException queryFailure;
+        private Throwable queryFailure;
         private volatile boolean pause;
         private volatile boolean abort;
 
@@ -229,8 +234,11 @@ public class DocumentCacheConcurrencyTest {
                 if (abort) {
                     return Collections.emptyList();
                 }
-                if (queryFailure != null) {
-                    throw queryFailure;
+                if (queryFailure instanceof RuntimeException failure) {
+                    throw failure;
+                }
+                if (queryFailure instanceof Error failure) {
+                    throw failure;
                 }
             }
             return super.query(collection, fromKey, toKey, limit);
