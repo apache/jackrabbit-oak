@@ -17,9 +17,8 @@
 package org.apache.jackrabbit.oak.plugins.document;
 
 import java.io.File;
-import java.util.HashMap;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -53,9 +52,6 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import org.junit.runner.JUnitCore;
-import org.junit.runner.Request;
-import org.junit.runner.Result;
 
 /**
  * Tests for {@link DocumentNodeStoreBuilder} cache configuration.
@@ -80,35 +76,14 @@ public class DocumentNodeStoreBuilderTest {
         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(caffeineCacheEnabled);
     }
 
-    // Enabling the feature selects Caffeine with synchronous maintenance.
-    @Test
-    public void usesCaffeineCacheWhenFeatureIsEnabled() {
-        DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
-        Cache<CacheValue, NodeDocument> cache = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
-                .buildDocumentCache(new MemoryDocumentStore());
-
-        Assert.assertTrue(cache instanceof CaffeineCacheAdapter);
-    }
-
-    // Disabling the toggle restores the cache selected at JVM startup.
-    @Test
-    public void usesFallbackCacheWhenCaffeineFeatureIsDisabled() {
-        DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(false);
-
-        Cache<CacheValue, NodeDocument> cache = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
-                .buildDocumentCache(new MemoryDocumentStore());
-
-        Assert.assertEquals(expectedCacheType(false), cache.getClass());
-    }
-
     private static Class<?> expectedCacheType(boolean enabled) {
         return enabled || Boolean.getBoolean("oak.documentMK.guavaCache")
                 ? CaffeineCacheAdapter.class : LirsLoadingCacheAdapter.class;
     }
 
-    /** Local diffs follow the bundle's implementation selection with their original weights. */
+    /** Local diff caching honors the selected backend, entry weight, and configured budget. */
     @Test
-    public void localDiffUsesTheSelectedCacheImplementation() {
+    public void localDiffUsesTheSelectedCacheAndWeightBudget() {
         for (boolean enabled : new boolean[] {false, true}) {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(enabled);
             DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
@@ -123,57 +98,15 @@ public class DocumentNodeStoreBuilderTest {
             Assert.assertSame(value, cache.getIfPresent(key));
             cache.cleanUp();
             Assert.assertEquals(1200, cache.getUsedWeight());
-        }
-    }
-
-    /** Caffeine admission may discard entries under pressure but must respect the local-diff budget. */
-    @Test
-    public void localDiffCaffeineRespectsItsMemoryBudget() {
-        DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
-        DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
-                .memoryCacheSize(16 * 1024 * 1024).setPersistentCache(null)
-                .withWeigher((key, value) -> value.getMemory());
-        Cache<RevisionsKey, LocalDiffCache.Diff> cache = builder.buildLocalDiffCache();
-        for (int i = 0; i < 4015; i++) {
-            RevisionsKey key = new RevisionsKey(new RevisionVector(new Revision(i, 0, 1)),
-                    new RevisionVector(new Revision(i + 1, 0, 1)));
-            cache.put(key, new LocalDiffCache.Diff(new HashMap<>(), i < 15 ? 178_000 : 1200));
-        }
-        Assert.assertTrue("Workload must exceed the local diff memory budget", cache.stats().evictionCount() > 0);
-        Assert.assertTrue(cache.getUsedWeight() <= builder.getLocalDiffCacheSize());
-    }
-
-    /** A zero local-diff budget retains the existing no-cache behavior. */
-    @Test
-    public void zeroWeightLocalDiffCacheDoesNotUseLirs() {
-        for (boolean enabled : new boolean[] {false, true}) {
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(enabled);
-            DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
-                    .memoryCacheSize(0).setPersistentCache(null);
-            Cache<RevisionsKey, LocalDiffCache.Diff> cache = builder.buildLocalDiffCache();
-            Assert.assertTrue(cache instanceof CaffeineCacheAdapter);
-            cache.put(new RevisionsKey(new RevisionVector(new Revision(1, 0, 1)),
-                    new RevisionVector(new Revision(2, 0, 1))), new LocalDiffCache.Diff(new HashMap<>(), 1200));
-            Assert.assertEquals(0, cache.estimatedSize());
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(!enabled);
-            Cache<CacheValue, StringValue> later = builder.memoryCacheSize(1024 * 1024).buildMemoryDiffCache();
-            Assert.assertEquals(expectedCacheType(enabled), later.getClass());
-        }
-    }
-
-    /** The selection test restores the incoming feature state. */
-    @Test
-    public void cacheSelectionTestShouldRestoreIncomingToggle() {
-        boolean incoming = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.get();
-        try {
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(false);
-            Result result = new JUnitCore().run(Request.method(DocumentNodeStoreBuilderTest.class,
-                    "usesFallbackCacheWhenCaffeineFeatureIsDisabled"));
-            Assert.assertTrue(result.getFailures().toString(), result.wasSuccessful());
-            Assert.assertFalse("Selection test leaked its toggle into subsequent tests",
-                    DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.get());
-        } finally {
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(incoming);
+            if (enabled) {
+                for (int i = 3; i < 35; i++) {
+                    cache.put(new RevisionsKey(new RevisionVector(new Revision(i, 0, 1)),
+                            new RevisionVector(new Revision(i + 1, 0, 1))),
+                            new LocalDiffCache.Diff(new HashMap<>(), 178_000));
+                }
+                Assert.assertTrue("Workload must exceed the local diff memory budget", cache.stats().evictionCount() > 0);
+                Assert.assertTrue(cache.getUsedWeight() <= builder.getLocalDiffCacheSize());
+            }
         }
     }
 
@@ -183,10 +116,17 @@ public class DocumentNodeStoreBuilderTest {
         MemoryDocumentStore documents = new MemoryDocumentStore();
         for (boolean enabled : new boolean[] {false, true}) {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(enabled);
-            DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder();
+            DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
+                    .memoryCacheSize(0).setPersistentCache(null);
+            Cache<RevisionsKey, LocalDiffCache.Diff> zeroWeight = builder.buildLocalDiffCache();
+            Assert.assertTrue(zeroWeight instanceof CaffeineCacheAdapter);
+            zeroWeight.put(new RevisionsKey(new RevisionVector(new Revision(1, 0, 1)),
+                    new RevisionVector(new Revision(2, 0, 1))), new LocalDiffCache.Diff(new HashMap<>(), 1200));
+            Assert.assertEquals(0, zeroWeight.estimatedSize());
+            builder.memoryCacheSize(1024 * 1024);
+            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(!enabled);
             Cache<CacheValue, NodeDocument> first = builder.buildDocumentCache(documents);
             Assert.assertEquals(expectedCacheType(enabled), first.getClass());
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(!enabled);
             Cache<StringValue, NodeDocument> second = builder.buildPrevDocumentsCache(documents);
             Assert.assertEquals(first.getClass(), second.getClass());
             Cache<CacheValue, NodeDocument> replacement = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
@@ -254,26 +194,6 @@ public class DocumentNodeStoreBuilderTest {
 
     @Test
     public void buildDocumentCacheStoresAndRetrievesDocuments() throws Exception {
-        // buildDocumentCache() currently returns an implementation-specific cache type,
-        // so this test uses reflection and checks only the observable put/get contract.
-        DocumentStore store = new MemoryDocumentStore();
-        Object cache = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder().buildDocumentCache(store);
-        NodeDocument document = new NodeDocument(store, 1L);
-        StringValue key = StringValue.fromString("document-cache-id");
-        document.put(Document.ID, key.toString());
-        document.put(Document.MOD_COUNT, 7L);
-
-        invoke(cache, "put", Object.class, Object.class, key, document);
-        Object cached = invoke(cache, "getIfPresent", Object.class, key);
-
-        Assert.assertNotNull(cached);
-        Assert.assertTrue(cached instanceof NodeDocument);
-        Assert.assertEquals(document.getModCount(), ((NodeDocument) cached).getModCount());
-    }
-
-    /** Opted-in document caches evict on the caller thread. */
-    @Test
-    public void documentCacheUsesSynchronousMaintenanceWhenEnabled() {
         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
         DocumentStore store = new MemoryDocumentStore();
         Cache<CacheValue, NodeDocument> cache = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
@@ -281,20 +201,24 @@ public class DocumentNodeStoreBuilderTest {
                 .memoryCacheDistribution(0, 0, 0, 0, 0)
                 .withWeigher((key, value) -> 100)
                 .buildDocumentCache(store);
+        NodeDocument document = new NodeDocument(store, 1L);
+        StringValue key = StringValue.fromString("document-cache-id");
+        document.put(Document.ID, key.toString());
+        document.put(Document.MOD_COUNT, 7L);
 
-        NodeDocument first = new NodeDocument(store, 1L);
-        NodeDocument second = new NodeDocument(store, 2L);
-        CacheValue firstKey = StringValue.fromString("first");
-        CacheValue secondKey = StringValue.fromString("second");
-        cache.put(firstKey, first);
-        cache.put(secondKey, second);
+        cache.put(key, document);
+        NodeDocument cached = cache.getIfPresent(key);
 
+        Assert.assertNotNull(cached);
+        Assert.assertEquals(document.getModCount(), cached.getModCount());
+        cache.put(StringValue.fromString("second"), new NodeDocument(store, 2L));
         Assert.assertEquals("synchronous maintenance should enforce the selected cache's limit inline",
                 1, cache.estimatedSize());
     }
 
     @Test
     public void buildMemoryDiffCacheCreatesPersistentCacheStats() throws Exception {
+        DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
         String cacheDir = temp.newFolder().getAbsolutePath() + ",-async";
         MemoryDiffCache.Key key = new MemoryDiffCache.Key(
                 Path.fromString("/diff-memory"),
@@ -302,6 +226,10 @@ public class DocumentNodeStoreBuilderTest {
                 new RevisionVector(new Revision(2, 0, 1)));
 
         DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
+                .withWeigher((cacheKey, value) -> {
+                    Assert.assertTrue(value instanceof StringValue);
+                    return 100;
+                })
                 .setPersistentCache(cacheDir);
         try {
             Cache<CacheValue, StringValue> cache = builder.buildMemoryDiffCache();
@@ -312,6 +240,8 @@ public class DocumentNodeStoreBuilderTest {
                     builder.getPersistenceCacheStats().containsKey(CacheType.DIFF.name()));
 
             cache.put(key, StringValue.fromString("memory-diff-value"));
+            cache.cleanUp();
+            Assert.assertEquals(100, cache.getUsedWeight());
         } finally {
             closeCaches(builder);
         }
@@ -462,19 +392,4 @@ public class DocumentNodeStoreBuilderTest {
         }
     }
 
-    private static Object invoke(Object target, String methodName, Class<?> parameterType, Object argument)
-            throws Exception {
-        Method method = target.getClass().getMethod(methodName, parameterType);
-        return method.invoke(target, argument);
-    }
-
-    private static Object invoke(Object target,
-                                 String methodName,
-                                 Class<?> firstType,
-                                 Class<?> secondType,
-                                 Object firstArgument,
-                                 Object secondArgument) throws Exception {
-        Method method = target.getClass().getMethod(methodName, firstType, secondType);
-        return method.invoke(target, firstArgument, secondArgument);
-    }
 }

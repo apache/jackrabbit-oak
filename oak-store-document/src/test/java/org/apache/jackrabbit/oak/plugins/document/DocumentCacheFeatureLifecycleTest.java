@@ -28,11 +28,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.sql.DataSource;
 
-import org.apache.jackrabbit.oak.cache.CacheValue;
 import org.apache.jackrabbit.oak.cache.api.Cache;
 import org.apache.jackrabbit.oak.cache.impl.caffeine.CaffeineCacheAdapter;
 import org.apache.jackrabbit.oak.cache.impl.lirs.LirsLoadingCacheAdapter;
-import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.spi.toggle.FeatureToggle;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
 import org.apache.sling.testing.mock.osgi.MockOsgi;
@@ -60,7 +58,7 @@ public class DocumentCacheFeatureLifecycleTest {
         JdbcConnectionPool dataSource = JdbcConnectionPool.create(
                 "jdbc:h2:" + folder.newFolder().getAbsolutePath() + "/repository", "sa", "");
         DocumentNodeStoreService service = null;
-        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
+        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.get();
         try {
             context.registerService(StatisticsProvider.class, StatisticsProvider.NOOP);
             context.registerInjectActivateService(new DocumentNodeStoreService.Preset());
@@ -72,23 +70,22 @@ public class DocumentCacheFeatureLifecycleTest {
             config.put("repository.home", folder.newFolder().getAbsolutePath());
             MockOsgi.setConfigForPid(context.bundleContext(), DocumentNodeStoreService.class.getName(), config);
             service = activateService();
-            Cache<PathRev, DocumentNodeState> existing = context.getService(DocumentNodeStore.class).getNodeCache();
-            Assert.assertTrue(existing instanceof CaffeineCacheAdapter);
-            toggle().setEnabled(false);
-            Assert.assertSame(existing, context.getService(DocumentNodeStore.class).getNodeCache());
-            Assert.assertTrue(existing instanceof CaffeineCacheAdapter);
-            Cache<CacheValue, NodeDocument> newlyConstructed = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
-                    .buildDocumentCache(new MemoryDocumentStore());
+            boolean startupOptIn = Boolean.getBoolean("oak.documentMK.caffeineCache");
+            Assert.assertEquals(startupOptIn, toggle().isEnabled());
             Class<?> fallbackCache = Boolean.getBoolean("oak.documentMK.guavaCache")
                     ? CaffeineCacheAdapter.class : LirsLoadingCacheAdapter.class;
-            Assert.assertEquals(fallbackCache, newlyConstructed.getClass());
+            Cache<PathRev, DocumentNodeState> existing = context.getService(DocumentNodeStore.class).getNodeCache();
+            Assert.assertEquals(startupOptIn ? CaffeineCacheAdapter.class : fallbackCache, existing.getClass());
+            toggle().setEnabled(!startupOptIn);
+            Assert.assertSame(existing, context.getService(DocumentNodeStore.class).getNodeCache());
             MockOsgi.deactivate(service, context.bundleContext());
             service = null;
             Assert.assertFalse(Arrays.stream(context.getServices(FeatureToggle.class, null))
                     .anyMatch(candidate -> DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE.equals(candidate.getName())));
             service = activateService();
-            Assert.assertFalse(toggle().isEnabled());
-            Assert.assertEquals(fallbackCache, context.getService(DocumentNodeStore.class).getNodeCache().getClass());
+            Assert.assertEquals(!startupOptIn, toggle().isEnabled());
+            Assert.assertEquals(startupOptIn ? fallbackCache : CaffeineCacheAdapter.class,
+                    context.getService(DocumentNodeStore.class).getNodeCache().getClass());
         } finally {
             if (service != null) {
                 MockOsgi.deactivate(service, context.bundleContext());

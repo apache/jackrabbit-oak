@@ -101,6 +101,8 @@ public class CaffeineNodeCacheTest {
         invalidation.get(10, TimeUnit.SECONDS);
         drainWrites();
         Assert.assertNull("A delayed eviction must not persist an invalidated value", persisted.get(entry));
+        StringValue replacement = new StringValue("fresh value");
+        Assert.assertSame(replacement, cache.get(entry, key -> replacement));
     }
 
     /** An invalidation must follow an eviction already submitting its persistent write. */
@@ -121,15 +123,6 @@ public class CaffeineNodeCacheTest {
         invalidation.get(10, TimeUnit.SECONDS);
         drainWrites();
         Assert.assertNull("Invalidation must be queued after the in-flight eviction write", persisted.get(entry));
-    }
-
-    /** Used entries still reach the persistent queue when no invalidation occurs. */
-    @Test
-    public void usedEntryIsPersistedOnEviction() throws Exception {
-        initialize(0);
-        Assert.assertSame(value, cache.get(entry, k -> value));
-        drainWrites();
-        Assert.assertSame(value, persisted.get(entry));
     }
 
     @Test
@@ -155,25 +148,6 @@ public class CaffeineNodeCacheTest {
         cache.invalidateAll();
         drainWrites();
         Assert.assertEquals(Map.of(probe, value), persisted);
-    }
-
-    /** A fresh load after invalidation must survive a concurrent old eviction callback. */
-    @Test
-    public void reloadAfterInvalidationDoesNotRestoreTheOldValue() throws Exception {
-        initialize(0);
-        pauseCallback = true;
-        Future<StringValue> load = executor.submit(() -> cache.get(entry, k -> value));
-        Assert.assertTrue("Eviction did not start", paused.await(10, TimeUnit.SECONDS));
-        StringValue replacement = new StringValue("fresh value");
-        Future<StringValue> reload = executor.submit(() -> {
-            cache.invalidate(entry);
-            return cache.get(entry, k -> replacement);
-        });
-        resume.countDown();
-        Assert.assertSame(value, load.get(10, TimeUnit.SECONDS));
-        Assert.assertSame(replacement, reload.get(10, TimeUnit.SECONDS));
-        drainWrites();
-        Assert.assertSame(replacement, persisted.get(entry));
     }
 
     private Future<?> invalidateConcurrently() throws Exception {

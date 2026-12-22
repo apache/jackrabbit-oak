@@ -49,22 +49,13 @@ public class DocumentCacheConcurrencyTest {
 
     /** Verifies a node read does not wait for an in-flight children load. */
     @Test
-    public void coldNodeReadCompletesDuringChildrenLoad() throws Exception {
+    public void nodeReadCompletesDuringChildrenLoad() throws Exception {
         boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.get();
         try {
             for (boolean caffeine : new boolean[] {false, true}) {
                 DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(caffeine);
                 verifyNodeReadDuringChildrenLoad(false);
             }
-        } finally {
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
-        }
-    }
-
-    @Test
-    public void nodeReadCompletesDuringChildrenLoadWithPersistentHit() throws Exception {
-        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
-        try {
             verifyNodeReadDuringChildrenLoad(true);
         } finally {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
@@ -81,14 +72,9 @@ public class DocumentCacheConcurrencyTest {
         PausingDocumentStore documents = new PausingDocumentStore();
         documents.queryFailure = new DocumentStoreException("Test children query failure");
         verifyConcurrentChildrenReads(documents);
-    }
-
-    /** A fatal loader failure also reaches both readers and leaves the next load free to retry. */
-    @Test
-    public void sharedChildrenLoadErrorCanBeRetried() throws Exception {
-        PausingDocumentStore documents = new PausingDocumentStore();
-        documents.queryFailure = new AssertionError("Test children query error");
-        verifyConcurrentChildrenReads(documents);
+        PausingDocumentStore fatalFailure = new PausingDocumentStore();
+        fatalFailure.queryFailure = new AssertionError("Test children query error");
+        verifyConcurrentChildrenReads(fatalFailure);
     }
 
     private void verifyConcurrentChildrenReads(PausingDocumentStore documents) throws Exception {

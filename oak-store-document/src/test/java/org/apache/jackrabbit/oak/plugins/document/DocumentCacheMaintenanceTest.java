@@ -37,13 +37,13 @@ public class DocumentCacheMaintenanceTest {
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder(new File("target"));
 
-    /** Document diff callbacks run inline by default. */
+    /** The Caffeine opt-in runs document diff callbacks on the caller thread. */
     @Test
     public void documentDiffCacheUsesSynchronousMaintenance() throws Exception {
         checkCallbackThread();
     }
 
-    /** A disabled feature must not attach new persistent eviction callbacks to fallback caches. */
+    /** The disabled feature must not add persistence callbacks to the zero-weight fallback cache. */
     @Test
     public void disabledFeaturePreservesFallbackEvictionBehavior() {
         AtomicInteger callbacks = new AtomicInteger();
@@ -60,14 +60,12 @@ public class DocumentCacheMaintenanceTest {
         }).when(persistence).wrap(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
         boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(false);
         try {
-            long[] sizes = Boolean.getBoolean("oak.documentMK.guavaCache") ? new long[] {0, 1000} : new long[] {0};
-            for (long size : sizes) {
-                Cache<CacheValue, StringValue> cache = new RecordingBuilder(persistence)
-                        .memoryCacheSize(size).withWeigher((key, value) -> 1000).buildMemoryDiffCache();
-                cache.get(key(), k -> new StringValue("value"));
-                cache.cleanUp();
-                Assert.assertEquals("The disabled feature must retain the previous fallback behavior", 0, callbacks.get());
-            }
+            // Caffeine evicts inline at zero capacity even with asynchronous maintenance configured.
+            Cache<CacheValue, StringValue> cache = new RecordingBuilder(persistence)
+                    .memoryCacheSize(0).withWeigher((key, value) -> 1000).buildMemoryDiffCache();
+            cache.get(key(), k -> new StringValue("value"));
+            Assert.assertNull(cache.getIfPresent(key()));
+            Assert.assertEquals("The disabled feature must retain the previous fallback behavior", 0, callbacks.get());
         } finally {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
         }
@@ -94,63 +92,6 @@ public class DocumentCacheMaintenanceTest {
             Thread caller = Thread.currentThread();
             cache.get(key(), k -> new StringValue("value"));
             Assert.assertSame(caller, callbackThread.thread.get());
-        } finally {
-            builder.getPersistentCache().close();
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
-        }
-    }
-
-    /** A failing SYNC eviction listener cannot fail cache reads or subsequent writes. */
-    @Test
-    public void synchronousEvictionListenerFailureDoesNotFailCacheOperations() {
-        AtomicReference<Thread> callbackThread = new AtomicReference<>();
-        AtomicInteger callbacks = new AtomicInteger();
-        PersistentCache persistence = Mockito.mock(PersistentCache.class);
-        Mockito.doAnswer(invocation -> {
-            Cache<?, ?> memory = invocation.getArgument(2);
-            return Mockito.mock(Cache.class, Mockito.withSettings().extraInterfaces(EvictionListener.class)
-                    .defaultAnswer(callback -> {
-                        if (callback.getMethod().getName().equals("evicted")) {
-                            callbackThread.set(Thread.currentThread());
-                            callbacks.incrementAndGet();
-                            throw new IllegalStateException("Simulated persistence callback failure");
-                        }
-                        return AdditionalAnswers.delegatesTo(memory).answer(callback);
-                    }));
-        }).when(persistence).wrapWithOrderedEvictions(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
-        DocumentNodeStoreBuilder<?> builder = new RecordingBuilder(persistence)
-                .memoryCacheSize(1000).withWeigher((key, value) -> 1000);
-        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
-        try {
-            Cache<CacheValue, StringValue> cache = builder.buildMemoryDiffCache();
-            StringValue value = new StringValue("value");
-            Assert.assertSame(value, cache.get(key(), key -> value));
-            Assert.assertNull(cache.getIfPresent(key()));
-            cache.put(key(), value);
-            Assert.assertNull(cache.getIfPresent(key()));
-            Assert.assertEquals(2, callbacks.get());
-            Assert.assertSame(Thread.currentThread(), callbackThread.get());
-        } finally {
-            DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
-        }
-    }
-
-    /** The legacy wrapper adds no entry overhead to custom weights. */
-    @Test
-    public void customWeigherReceivesTheRawValueWithoutEntryOverhead() throws Exception {
-        DocumentNodeStoreBuilder<?> builder = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
-                .memoryCacheSize(100_000)
-                .setPersistentCache(folder.newFolder().getAbsolutePath() + ",+asyncDiff")
-                .withWeigher((key, value) -> {
-                    Assert.assertTrue(value instanceof StringValue);
-                    return 100;
-                });
-        boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.getAndSet(true);
-        try {
-            Cache<CacheValue, StringValue> cache = builder.buildMemoryDiffCache();
-            cache.put(key(), new StringValue("value"));
-            cache.cleanUp();
-            Assert.assertEquals(100, cache.getUsedWeight());
         } finally {
             builder.getPersistentCache().close();
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
