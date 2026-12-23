@@ -23,6 +23,7 @@ import static com.google.common.collect.Lists.newArrayList;
 import static org.apache.jackrabbit.oak.commons.PathUtils.getName;
 import static org.apache.jackrabbit.oak.commons.PathUtils.getParentPath;
 import static org.apache.jackrabbit.oak.commons.PathUtils.isAncestor;
+import static org.apache.jackrabbit.oak.spi.state.NodeStateUtils.isHiddenPath;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -186,7 +187,12 @@ class MutableRoot implements Root {
 
     @Override
     public boolean move(String sourcePath, String destPath) {
-        if (isAncestor(checkNotNull(sourcePath), checkNotNull(destPath))) {
+        checkNotNull(sourcePath);
+        checkNotNull(destPath);
+        if (isHiddenPath(sourcePath) || isHiddenPath(destPath)) {
+            return false;
+        }
+        if (isAncestor(sourcePath, destPath)) {
             return false;
         } else if (sourcePath.equals(destPath)) {
             return true;
