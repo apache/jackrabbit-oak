@@ -103,6 +103,9 @@ public class IndexRootDirectory {
             }
             return indexDir;
         } else {
+            if (!IndexDefinition.isValidUniqueId(uid)) {
+                throw new IOException(String.format("Index [%s] has an invalid unique id [%s]", indexPath, uid));
+            }
             String fileSystemSafeName = getIndexFolderBaseName(indexPath);
             String folderName = fileSystemSafeName + "-" + uid;
             File baseFolder = new File(indexRootDir, folderName);

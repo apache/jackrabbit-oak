@@ -94,6 +94,8 @@ import static org.apache.jackrabbit.oak.spi.nodetype.NodeTypeConstants.NODE_TYPE
  * Represents a configuration of an index.
  */
 public class IndexDefinition implements Aggregate.AggregateMapper {
+    private static final Pattern VALID_UID_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
+
     /**
      * Name of the internal property that contains the child order defined in
      * org.apache.jackrabbit.oak.plugins.tree.TreeConstants
@@ -592,6 +594,10 @@ public class IndexDefinition implements Aggregate.AggregateMapper {
     @Nullable
     public String getUniqueId() {
         return uid;
+    }
+
+    public static boolean isValidUniqueId(@Nullable String uid) {
+        return uid != null && VALID_UID_PATTERN.matcher(uid).matches();
     }
 
     public boolean isNRTIndexingEnabled() {
