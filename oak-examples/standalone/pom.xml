@@ -99,6 +99,11 @@
       <artifactId>metrics-core</artifactId>
       <optional>true</optional>
     </dependency>
+    <dependency>
+      <groupId>io.dropwizard.metrics</groupId>
+      <artifactId>metrics-jmx</artifactId>
+      <optional>true</optional>
+    </dependency>
       <dependency>
           <groupId>io.dropwizard.metrics</groupId>
           <artifactId>metrics-servlets</artifactId>
