@@ -281,10 +281,7 @@ public class PersistentCache implements Broadcaster.Listener {
             }
             boolean canRebuild = rebuildUnsupportedFormat && fileName != null;
             try {
-                store = openOrRebuild(configureBuilder(canRebuild), canRebuild);
-                if (store != null && appendOnly) {
-                    store.setReuseSpace(false);
-                }
+                openOrRebuild(configureBuilder(canRebuild), canRebuild);
             } catch (Exception e) {
                 exceptionCount++;
                 LOG.warn("Could not open the store " + fileName, e);
@@ -321,13 +318,15 @@ public class PersistentCache implements Broadcaster.Listener {
                 }
                 exceptionCount++;
                 LOG.debug("Error in the background thread of the persistent cache", failure);
-                LOG.warn("Error in the background thread of the persistent cache: " + failure);
+                if (LOG.isWarnEnabled()) {
+                    LOG.warn("Error in the background thread of the persistent cache: {}", failure.toString());
+                }
             });
         }
 
-        private MVStore openOrRebuild(MVStore.Builder builder, boolean canRebuild) {
+        private void openOrRebuild(MVStore.Builder builder, boolean canRebuild) {
             try {
-                return builder.open();
+                store = builder.open();
             } catch (MVStoreException e) {
                 if (!canRebuild || !isUnsupportedFormat(e)) {
                     throw e;
@@ -336,9 +335,12 @@ public class PersistentCache implements Broadcaster.Listener {
                 if (readOnly || !removed) {
                     // Only the write generation needs to be recreated.
                     skipped = true;
-                    return null;
+                    return;
                 }
-                return builder.open();
+                store = builder.open();
+            }
+            if (appendOnly) {
+                store.setReuseSpace(false);
             }
         }
 
