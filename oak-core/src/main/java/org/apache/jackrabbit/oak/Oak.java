@@ -838,7 +838,8 @@ public class Oak {
                 queryEngineSettings.unwrap(),
                 indexProvider,
                 securityProvider,
-                new AggregatingDescriptors(t)) {
+                new AggregatingDescriptors(t),
+                whiteboard) {
             @Override
             public void close() throws IOException {
                 super.close();

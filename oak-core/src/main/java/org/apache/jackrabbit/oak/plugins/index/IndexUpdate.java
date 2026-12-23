@@ -34,6 +34,8 @@ import static org.apache.jackrabbit.oak.plugins.memory.EmptyNodeState.MISSING_NO
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,12 +57,17 @@ import org.apache.jackrabbit.oak.plugins.index.progress.IndexingProgressReporter
 import org.apache.jackrabbit.oak.plugins.index.progress.NodeCountEstimator;
 import org.apache.jackrabbit.oak.plugins.index.progress.TraversalRateEstimator;
 import org.apache.jackrabbit.oak.plugins.index.upgrade.IndexDisabler;
+import org.apache.jackrabbit.oak.spi.commit.CommitContext;
+import org.apache.jackrabbit.oak.spi.commit.CommitHook;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.CompositeEditor;
 import org.apache.jackrabbit.oak.spi.commit.Editor;
 import org.apache.jackrabbit.oak.spi.commit.EditorDiff;
 import org.apache.jackrabbit.oak.spi.commit.VisibleEditor;
+import org.apache.jackrabbit.oak.spi.state.ChildNodeEntry;
+import org.apache.jackrabbit.oak.spi.state.DefaultNodeStateDiff;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
+import org.apache.jackrabbit.oak.core.ContentRepositoryImpl;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
 import org.apache.jackrabbit.oak.spi.state.NodeStateUtils;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
@@ -74,6 +81,7 @@ import org.slf4j.LoggerFactory;
 public class IndexUpdate implements Editor, PathSource {
 
     private static final Logger log = LoggerFactory.getLogger(IndexUpdate.class);
+
     private static final String TYPE_ELASTICSEARCH = "elasticsearch";
 
     //This is used so that wrong index definitions are sparsely logged. After every 1000 indexing cycles, index definitions
@@ -194,6 +202,10 @@ public class IndexUpdate implements Editor, PathSource {
     public void enter(NodeState before, NodeState after)
             throws CommitFailedException {
         rootState.nodeRead(this);
+        if (parent == null) {
+            // authorize all oak:index changes of the commit before any (ancestor) index editor is created
+            authorizeIndexDefinitionChanges(before, after);
+        }
         collectIndexEditors(builder.getChildNode(INDEX_DEFINITIONS_NAME), before);
 
         if (!reindex.isEmpty()) {
@@ -318,11 +330,145 @@ public class IndexUpdate implements Editor, PathSource {
         return false;
     }
 
-    private void collectIndexEditors(NodeBuilder definitions, NodeState before) throws CommitFailedException {
-        if (definitions.hasChildNode(DiffIndexMerger.DIFF_INDEX)
-                && "disabled".equals(definitions.child(DiffIndexMerger.DIFF_INDEX).getString("type"))
-                && rootState.async == null) {
+    private void applyDiffIndexChanges(String path, NodeBuilder definitions) {
+        if (rootState.diffIndexApplied.add(path)) {
             DiffIndex.applyDiffIndexChanges(store, definitions);
+        }
+    }
+
+    /**
+     * Early index authorization: first validates the unexpanded commit (so unauthorized callers cannot
+     * trigger diff index expansion), then applies diff index changes and re-validates the expanded state.
+     * Deleting an ancestor of an {@code oak:index} node is intentionally not detected: deleted subtrees
+     * create no index editors.
+     * <p>
+     * Cost: with the pre-flight registered (the default for session commits) every commit pays one
+     * extra diff walk to detect {@code oak:index} changes; added subtrees are walked via their child
+     * entries. Only when {@code oak:index} changed is the full commit diff validated (and again after
+     * diff index expansion), in addition to the final validation.
+     */
+    private void authorizeIndexDefinitionChanges(NodeState before, NodeState after) throws CommitFailedException {
+        CommitHook preflight = rootState.indexAuthPreflight;
+        if (preflight == null) {
+            return;
+        }
+        rootState.indexAuthPreflight = null;
+        Set<String> changed = new LinkedHashSet<>();
+        collectChangedIndexDefinitions(before, after, new ArrayList<>(), changed);
+        if (changed.isEmpty()) {
+            return;
+        }
+        preflight.processCommit(before, after, rootState.commitInfo);
+        boolean expanded = false;
+        for (String path : changed) {
+            NodeBuilder parentBuilder = builder;
+            for (String element : PathUtils.elements(path)) {
+                parentBuilder = parentBuilder.getChildNode(element);
+            }
+            if (!parentBuilder.exists() || !parentBuilder.hasChildNode(INDEX_DEFINITIONS_NAME)) {
+                continue;
+            }
+            NodeBuilder definitions = parentBuilder.getChildNode(INDEX_DEFINITIONS_NAME);
+            if (shouldApplyDiffIndex(definitions)) {
+                NodeState previous = definitions.getNodeState();
+                applyDiffIndexChanges(path, definitions);
+                if (!previous.equals(definitions.getNodeState())) {
+                    expanded = true;
+                }
+            }
+        }
+        if (expanded) {
+            preflight.processCommit(before, builder.getNodeState(), rootState.commitInfo);
+        }
+    }
+
+    /**
+     * Collects the paths of all nodes whose {@code oak:index} child was added, changed or directly
+     * deleted anywhere in the non-hidden subtree (including beneath {@code oak:index}); deleted subtrees
+     * are not inspected, since they create no index editors.
+     */
+    private static void collectChangedIndexDefinitions(NodeState before, NodeState after, List<String> segments,
+            Set<String> changed) {
+        after.compareAgainstBaseState(before, new DefaultNodeStateDiff() {
+            @Override
+            public boolean childNodeAdded(String name, NodeState added) {
+                if (NodeStateUtils.isHidden(name)) {
+                    return true;
+                }
+                if (INDEX_DEFINITIONS_NAME.equals(name)) {
+                    changed.add(toPath(segments));
+                }
+                segments.add(name);
+                collectAddedIndexDefinitions(added, segments, changed);
+                segments.remove(segments.size() - 1);
+                return true;
+            }
+
+            @Override
+            public boolean childNodeChanged(String name, NodeState b, NodeState a) {
+                if (NodeStateUtils.isHidden(name)) {
+                    return true;
+                }
+                if (INDEX_DEFINITIONS_NAME.equals(name)) {
+                    changed.add(toPath(segments));
+                }
+                segments.add(name);
+                collectChangedIndexDefinitions(b, a, segments, changed);
+                segments.remove(segments.size() - 1);
+                return true;
+            }
+
+            @Override
+            public boolean childNodeDeleted(String name, NodeState deleted) {
+                if (INDEX_DEFINITIONS_NAME.equals(name)) {
+                    changed.add(toPath(segments));
+                }
+                return true;
+            }
+        });
+    }
+
+    /**
+     * Walks a newly added subtree directly over its child entries (no diff against MISSING_NODE).
+     */
+    private static void collectAddedIndexDefinitions(NodeState added, List<String> segments, Set<String> changed) {
+        if (added.getChildNodeCount(1) == 0) {
+            return;
+        }
+        for (ChildNodeEntry entry : added.getChildNodeEntries()) {
+            String name = entry.getName();
+            if (NodeStateUtils.isHidden(name)) {
+                continue;
+            }
+            if (INDEX_DEFINITIONS_NAME.equals(name)) {
+                changed.add(toPath(segments));
+            }
+            segments.add(name);
+            collectAddedIndexDefinitions(entry.getNodeState(), segments, changed);
+            segments.remove(segments.size() - 1);
+        }
+    }
+
+    private static String toPath(List<String> segments) {
+        if (segments.isEmpty()) {
+            return "/";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String segment : segments) {
+            sb.append('/').append(segment);
+        }
+        return sb.toString();
+    }
+
+    private boolean shouldApplyDiffIndex(NodeBuilder definitions) {
+        return rootState.async == null
+                && definitions.hasChildNode(DiffIndexMerger.DIFF_INDEX)
+                && "disabled".equals(definitions.getChildNode(DiffIndexMerger.DIFF_INDEX).getString("type"));
+    }
+
+    private void collectIndexEditors(NodeBuilder definitions, NodeState before) throws CommitFailedException {
+        if (shouldApplyDiffIndex(definitions)) {
+            applyDiffIndexChanges(getPath(), definitions);
         }
         // audit before the changes done by the index update itself (reindex flag reset,
         // disabling superseded indexes, ...): only changes done by the user are recorded
@@ -690,6 +836,8 @@ public class IndexUpdate implements Editor, PathSource {
         private int changedPropertyCount;
         private MissingIndexProviderStrategy missingProvider = new MissingIndexProviderStrategy();
         private IndexDefinitionAudit indexDefinitionAudit;
+        private CommitHook indexAuthPreflight;
+        final Set<String> diffIndexApplied = new HashSet<>();
 
         private IndexUpdateRootState(IndexEditorProvider provider, String async, NodeState root,
                                      NodeBuilder builder, IndexUpdateCallback updateCallback,
@@ -702,6 +850,15 @@ public class IndexUpdate implements Editor, PathSource {
             this.corruptIndexHandler = corruptIndexHandler;
             this.indexDisabler = new IndexDisabler(builder);
             this.progressReporter = new IndexingProgressReporter(updateCallback, traversalCallback);
+            if (!isAsync() && commitInfo != null) {
+                Object cc = commitInfo.getInfo().get(CommitContext.NAME);
+                if (cc instanceof CommitContext) {
+                    Object preflight = ((CommitContext) cc).get(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT);
+                    if (preflight instanceof CommitHook) {
+                        this.indexAuthPreflight = (CommitHook) preflight;
+                    }
+                }
+            }
         }
 
         public IndexUpdateCallback newCallback(String indexPath, boolean reindex, long estimatedCount) {

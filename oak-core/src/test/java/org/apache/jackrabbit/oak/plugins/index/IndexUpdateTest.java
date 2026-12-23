@@ -42,15 +42,23 @@ import static org.junit.Assert.assertThat;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.nio.charset.StandardCharsets;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.apache.jackrabbit.oak.core.ContentRepositoryImpl;
+import org.apache.jackrabbit.oak.plugins.memory.ArrayBasedBlob;
 import org.apache.jackrabbit.oak.api.CommitFailedException;
 import org.apache.jackrabbit.oak.api.PropertyState;
+import org.apache.jackrabbit.JcrConstants;
 import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.commons.collections.SetUtils;
@@ -60,7 +68,9 @@ import org.apache.jackrabbit.oak.plugins.index.property.PropertyIndexEditorProvi
 import org.apache.jackrabbit.oak.plugins.index.property.PropertyIndexLookup;
 import org.apache.jackrabbit.oak.plugins.index.reference.ReferenceEditorProvider;
 import org.apache.jackrabbit.oak.plugins.memory.EmptyNodeState;
+import org.apache.jackrabbit.oak.plugins.memory.BinaryPropertyState;
 import org.apache.jackrabbit.oak.plugins.memory.MemoryNodeStore;
+import org.apache.jackrabbit.oak.spi.commit.DefaultEditor;
 import org.apache.jackrabbit.oak.plugins.memory.PropertyStates;
 import org.apache.jackrabbit.oak.plugins.memory.PropertyValues;
 import org.apache.jackrabbit.oak.query.NodeStateNodeTypeInfoProvider;
@@ -69,7 +79,10 @@ import org.apache.jackrabbit.oak.query.ast.NodeTypeInfo;
 import org.apache.jackrabbit.oak.query.ast.NodeTypeInfoProvider;
 import org.apache.jackrabbit.oak.query.ast.SelectorImpl;
 import org.apache.jackrabbit.oak.query.index.FilterImpl;
+import org.apache.jackrabbit.oak.spi.commit.CommitContext;
+import org.apache.jackrabbit.oak.spi.commit.CommitHook;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
+import org.apache.jackrabbit.oak.spi.commit.SimpleCommitContext;
 import org.apache.jackrabbit.oak.spi.commit.Editor;
 import org.apache.jackrabbit.oak.spi.commit.EditorHook;
 import org.apache.jackrabbit.oak.spi.commit.EditorProvider;
@@ -486,6 +499,297 @@ public class IndexUpdateTest {
                 "azerty");
         assertNull("Node should be ignored by reindexer",
                 azerty.getProperty(REINDEX_PROPERTY_NAME));
+    }
+
+    private static CommitInfo infoWithPreflight(CommitHook preflight) {
+        CommitContext cc = new SimpleCommitContext();
+        cc.set(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT, preflight);
+        return new CommitInfo("s", "u", Map.of(CommitContext.NAME, cc));
+    }
+
+    private static EditorHook syncHook(IndexEditorProvider provider, CommitInfo info) {
+        return new EditorHook((before, after, b, i) ->
+                new IndexUpdate(provider, null, after, b, NOOP, info));
+    }
+
+    @Test
+    public void preflightNotCalledForContentCommit() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            calls.incrementAndGet();
+            return a;
+        });
+        NodeState before = builder.getNodeState();
+        builder.child("content").setProperty("foo", "bar");
+        syncHook(emptyProvider(), info).processCommit(before, builder.getNodeState(), info);
+        assertEquals(0, calls.get());
+    }
+
+    @Test
+    public void preflightCalledBeforeGetIndexEditor() throws Exception {
+        List<String> order = new ArrayList<>();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            order.add("preflight");
+            return a;
+        });
+        IndexEditorProvider recording = (type, definition, root, callback) -> {
+            order.add("getIndexEditor");
+            return null;
+        };
+        NodeState before = builder.getNodeState();
+        createIndexDefinition(builder.child(INDEX_DEFINITIONS_NAME),
+                "rootIndex", true, false, Set.of("foo"), null);
+        syncHook(recording, info).processCommit(before, builder.getNodeState(), info);
+        assertEquals("preflight", order.get(0));
+        assertTrue(order.contains("getIndexEditor"));
+    }
+
+    @Test
+    public void preflightNotCalledForAsyncLane() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            calls.incrementAndGet();
+            return a;
+        });
+        NodeState before = builder.getNodeState();
+        createIndexDefinition(builder.child(INDEX_DEFINITIONS_NAME),
+                "rootIndex", true, false, Set.of("foo"), null);
+        EditorHook hook = new EditorHook((b, a, bld, i) ->
+                new IndexUpdate(emptyProvider(), "async", a, bld, NOOP, info));
+        hook.processCommit(before, builder.getNodeState(), info);
+        assertEquals(0, calls.get());
+    }
+
+    @Test
+    public void preflightCalledBeforeGetIndexEditorForNestedIndexDefinitions() throws Exception {
+        List<String> order = new ArrayList<>();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            order.add("preflight");
+            return a;
+        });
+        IndexEditorProvider recording = (type, definition, root, callback) -> {
+            if ("nestedType".equals(type)) {
+                order.add("getIndexEditor");
+            }
+            return null;
+        };
+        NodeState before = builder.getNodeState();
+        createIndexDefinition(builder.child("content").child(INDEX_DEFINITIONS_NAME),
+                "nestedIndex", true, false, Set.of("foo"), null).setProperty("type", "nestedType");
+        syncHook(recording, info).processCommit(before, builder.getNodeState(), info);
+        assertEquals("preflight", order.get(0));
+        assertTrue(order.contains("getIndexEditor"));
+    }
+
+    private static EditorHook syncHookWithStore(IndexEditorProvider provider, CommitInfo info) {
+        MemoryNodeStore store = new MemoryNodeStore();
+        return new EditorHook((before, after, b, i) ->
+                new IndexUpdate(provider, null, after, b, NOOP, NodeTraversalCallback.NOOP, info,
+                        CorruptIndexHandler.NOOP, store));
+    }
+
+    private static String generatedDefinition(NodeState definitions, String prefix) {
+        for (String name : definitions.getChildNodeNames()) {
+            if (name.startsWith(prefix)) {
+                return name;
+            }
+        }
+        return null;
+    }
+
+    private static void diffJson(NodeBuilder diffIndex, String json) {
+        NodeBuilder content = diffIndex.child("diff.json").child(JcrConstants.JCR_CONTENT);
+        content.setProperty(JcrConstants.JCR_LASTMODIFIED, "2026-01-01T00:00:00.000Z", Type.DATE);
+        content.setProperty(BinaryPropertyState.binaryProperty(JcrConstants.JCR_DATA,
+                json.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    public void preflightRunsBeforeAncestorIndexEditorsForNestedDefinitionChange() throws Exception {
+        createIndexDefinition(builder.child(INDEX_DEFINITIONS_NAME),
+                "rootIndex", false, false, Set.of("foo"), null).setProperty(TYPE_PROPERTY_NAME, "rootType");
+        builder.child("a").child("doc").setProperty("foo", "bar");
+        NodeState before = builder.getNodeState();
+
+        List<String> order = new ArrayList<>();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            order.add("preflight");
+            return a;
+        });
+        IndexEditorProvider recording = (type, definition, root, callback) -> {
+            order.add("getIndexEditor:" + type);
+            if (!"rootType".equals(type)) {
+                return null;
+            }
+            return new DefaultEditor() {
+                @Override
+                public Editor childNodeDeleted(String name, NodeState deleted) {
+                    order.add("rootEditor.childNodeDeleted:" + name);
+                    return null;
+                }
+            };
+        };
+        builder.child("a").remove();
+        createIndexDefinition(builder.child("content").child(INDEX_DEFINITIONS_NAME),
+                "nestedIndex", true, false, Set.of("foo"), null).setProperty(TYPE_PROPERTY_NAME, "nestedType");
+
+        syncHook(recording, info).processCommit(before, builder.getNodeState(), info);
+
+        assertEquals("authorization must precede every index editor: " + order, "preflight", order.get(0));
+        assertEquals(1, order.stream().filter("preflight"::equals).count());
+        assertTrue(order.contains("rootEditor.childNodeDeleted:a"));
+    }
+
+    @Test
+    public void preflightRunsForDeletedNestedIndexDefinitions() throws Exception {
+        createIndexDefinition(builder.child("content").child(INDEX_DEFINITIONS_NAME),
+                "nestedIndex", false, false, Set.of("foo"), null);
+        NodeState before = builder.getNodeState();
+        AtomicInteger calls = new AtomicInteger();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            calls.incrementAndGet();
+            return a;
+        });
+        builder.child("content").child(INDEX_DEFINITIONS_NAME).remove();
+        syncHook(emptyProvider(), info).processCommit(before, builder.getNodeState(), info);
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    public void preflightRunsForDefinitionBeneathOakIndex() throws Exception {
+        builder.child(INDEX_DEFINITIONS_NAME).child("container").child("sub");
+        NodeState before = builder.getNodeState();
+        AtomicInteger calls = new AtomicInteger();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            calls.incrementAndGet();
+            return a;
+        });
+        createIndexDefinition(builder.child(INDEX_DEFINITIONS_NAME).child("container").child("sub")
+                .child(INDEX_DEFINITIONS_NAME), "nestedIndex", false, false, Set.of("foo"), null);
+        syncHook(emptyProvider(), info).processCommit(before, builder.getNodeState(), info);
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    public void preflightValidatesDefinitionsGeneratedByDiffIndex() throws Exception {
+        NodeBuilder diffIndex = builder.child(INDEX_DEFINITIONS_NAME).child("diff.index");
+        diffIndex.setProperty(JcrConstants.JCR_PRIMARYTYPE, "nt:unstructured", Type.NAME);
+        diffIndex.setProperty(TYPE_PROPERTY_NAME, TYPE_DISABLED);
+        NodeState before = builder.getNodeState();
+
+        List<NodeState> authorized = new ArrayList<>();
+        List<String> order = new ArrayList<>();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            order.add("preflight");
+            authorized.add(a);
+            return a;
+        });
+        IndexEditorProvider recording = (type, definition, root, callback) -> {
+            order.add("getIndexEditor:" + type);
+            return null;
+        };
+        diffJson(diffIndex, "{\"acme.generated\":{\"type\":\"generatedType\"}}");
+
+        NodeState indexed = syncHookWithStore(recording, info).processCommit(before, builder.getNodeState(), info);
+
+        String generated = generatedDefinition(indexed.getChildNode(INDEX_DEFINITIONS_NAME), "acme.generated");
+        assertNotNull("diff index must generate a definition", generated);
+        assertEquals(2, authorized.size());
+        assertFalse("unexpanded state must be authorized before diff expansion",
+                authorized.get(0).getChildNode(INDEX_DEFINITIONS_NAME).hasChildNode(generated));
+        assertTrue("authorization must see the generated definition " + generated,
+                authorized.get(1).getChildNode(INDEX_DEFINITIONS_NAME).hasChildNode(generated));
+        assertTrue(order.lastIndexOf("preflight") < order.indexOf("getIndexEditor:generatedType"));
+    }
+
+    @Test
+    public void preflightValidatesDiffIndexBeneathOakIndex() throws Exception {
+        builder.child(INDEX_DEFINITIONS_NAME);
+        NodeBuilder nested = builder.child(INDEX_DEFINITIONS_NAME).child("container").child("sub")
+                .child(INDEX_DEFINITIONS_NAME);
+        NodeBuilder diffIndex = nested.child("diff.index");
+        diffIndex.setProperty(JcrConstants.JCR_PRIMARYTYPE, "nt:unstructured", Type.NAME);
+        diffIndex.setProperty(TYPE_PROPERTY_NAME, TYPE_DISABLED);
+        NodeState before = builder.getNodeState();
+
+        List<NodeState> authorized = new ArrayList<>();
+        List<String> order = new ArrayList<>();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            order.add("preflight");
+            authorized.add(a);
+            return a;
+        });
+        IndexEditorProvider recording = (type, definition, root, callback) -> {
+            order.add("getIndexEditor:" + type);
+            return null;
+        };
+        diffJson(diffIndex, "{\"acme.generated\":{\"type\":\"generatedType\"}}");
+
+        syncHookWithStore(recording, info).processCommit(before, builder.getNodeState(), info);
+
+        assertFalse("preflight must run: " + order, authorized.isEmpty());
+        NodeState last = authorized.get(authorized.size() - 1).getChildNode(INDEX_DEFINITIONS_NAME)
+                .getChildNode("container").getChildNode("sub").getChildNode(INDEX_DEFINITIONS_NAME);
+        assertNotNull("authorization must see the generated nested definition",
+                generatedDefinition(last, "acme.generated"));
+        int editor = order.indexOf("getIndexEditor:generatedType");
+        assertTrue(order.toString(), editor >= 0 && order.lastIndexOf("preflight") < editor);
+    }
+
+    @Test
+    public void deniedPreflightPreventsDiffIndexExpansion() throws Exception {
+        NodeBuilder diffIndex = builder.child(INDEX_DEFINITIONS_NAME).child("diff.index");
+        diffIndex.setProperty(JcrConstants.JCR_PRIMARYTYPE, "nt:unstructured", Type.NAME);
+        diffIndex.setProperty(TYPE_PROPERTY_NAME, TYPE_DISABLED);
+        NodeState before = builder.getNodeState();
+        List<NodeState> seen = new ArrayList<>();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            seen.add(a);
+            throw new CommitFailedException(CommitFailedException.ACCESS, 0, "denied");
+        });
+        diffJson(diffIndex, "{\"acme.generated\":{\"type\":\"generatedType\",\"data\":\":blobId:"
+                + Base64.getEncoder().encodeToString("x".getBytes(StandardCharsets.UTF_8)) + "\"}}");
+        NodeState after = builder.getNodeState();
+        NodeBuilder hookBuilder = after.builder();
+        try {
+            new IndexUpdate(emptyProvider(), null, after, hookBuilder, NOOP, NodeTraversalCallback.NOOP, info,
+                    CorruptIndexHandler.NOOP, new MemoryNodeStore() {
+                        @Override
+                        public ArrayBasedBlob createBlob(InputStream in) {
+                            fail("unauthorized commit must not create blobs");
+                            return null;
+                        }
+                    }).enter(before, after);
+            fail("must abort");
+        } catch (CommitFailedException e) {
+            assertTrue(e.isAccessViolation());
+        }
+        assertEquals(1, seen.size());
+        assertNull("diff index must not be expanded for unauthorized callers",
+                generatedDefinition(hookBuilder.getNodeState().getChildNode(INDEX_DEFINITIONS_NAME), "acme.generated"));
+        assertEquals(after, hookBuilder.getNodeState());
+    }
+
+    @Test
+    public void preflightFailureAbortsBeforeGetIndexEditor() throws Exception {
+        AtomicBoolean editorRequested = new AtomicBoolean();
+        CommitInfo info = infoWithPreflight((b, a, i) -> {
+            throw new CommitFailedException(CommitFailedException.ACCESS, 0, "denied");
+        });
+        IndexEditorProvider recording = (type, definition, root, callback) -> {
+            editorRequested.set(true);
+            return null;
+        };
+        NodeState before = builder.getNodeState();
+        createIndexDefinition(builder.child(INDEX_DEFINITIONS_NAME),
+                "rootIndex", true, false, Set.of("foo"), null);
+        try {
+            syncHook(recording, info).processCommit(before, builder.getNodeState(), info);
+            fail("must abort");
+        } catch (CommitFailedException e) {
+            assertTrue(e.isAccessViolation());
+        }
+        assertFalse(editorRequested.get());
     }
 
     /**
