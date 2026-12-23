@@ -421,6 +421,12 @@ public class PersistentCache implements Broadcaster.Listener {
         return true;
     }
 
+    /**
+     * H2 reports an MVStore file whose header format version it cannot read or write with
+     * {@link DataUtils#ERROR_UNSUPPORTED_FORMAT}; this is what makes upgrades and rollbacks across
+     * H2 format changes recoverable. When upgrading H2 to a new MVStore format, add a fixture written
+     * by the previous H2 version to {@code CacheTest}.
+     */
     private static boolean isUnsupportedFormat(Throwable failure) {
         return failure instanceof MVStoreException e && e.getErrorCode() == DataUtils.ERROR_UNSUPPORTED_FORMAT;
     }

@@ -151,7 +151,6 @@ An H2 JDBC database used as the DocumentStore requires a separate database migra
 Cache files written by H2 2.2 cannot be read by Oak releases that use H2 2.1.x, and those
 releases do not rebuild them. Before downgrading to such a release, stop the instance and
 delete the `cache-*.data` files in the persistent cache and journal cache directories;
-Oak rebuilds them from the DocumentStore.
-
-
+Oak rebuilds them from the DocumentStore. Releases that already rebuild incompatible cache
+files, including this one, need no manual step when H2 reports a file format it cannot use.
 
