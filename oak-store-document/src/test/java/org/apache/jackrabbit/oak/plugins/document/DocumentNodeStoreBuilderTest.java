@@ -158,7 +158,7 @@ public class DocumentNodeStoreBuilderTest {
     }
 
     @Test
-    public void buildNodeDocumentCacheIsUsable() throws Exception {
+    public void buildNodeDocumentCacheIsUsable() {
         // Round-trip a document through the built cache so this test checks
         // observable put/get behavior instead of just construction.
         DocumentStore docStore = new MemoryDocumentStore();
@@ -175,7 +175,7 @@ public class DocumentNodeStoreBuilderTest {
     }
 
     @Test
-    public void buildNodeDocumentCacheWithZeroMemoryDistributionStillReturnsUsableCache() throws Exception {
+    public void buildNodeDocumentCacheWithZeroMemoryDistributionStillReturnsUsableCache() {
         DocumentStore docStore = new MemoryDocumentStore();
         // This verifies builder behavior when all memory cache buckets are disabled.
         // It does not assert cache-capacity semantics.
@@ -193,7 +193,7 @@ public class DocumentNodeStoreBuilderTest {
     }
 
     @Test
-    public void buildDocumentCacheStoresAndRetrievesDocuments() throws Exception {
+    public void buildDocumentCacheStoresAndRetrievesDocuments() {
         DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(true);
         DocumentStore store = new MemoryDocumentStore();
         Cache<CacheValue, NodeDocument> cache = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
