@@ -270,10 +270,7 @@ class MutableRoot implements Root {
      *         defined with the security modules and the padded {@code hooks}.
      */
     private CommitHook getCommitHook() {
-        List<CommitHook> hooks = newArrayList();
-        hooks.add(ResetCommitAttributeHook.INSTANCE);
-        hooks.add(hook);
-
+        List<CommitHook> securityHooks = newArrayList();
         List<CommitHook> postValidationHooks = new ArrayList<CommitHook>();
         List<ValidatorProvider> validators = new ArrayList<>();
 
@@ -282,19 +279,80 @@ class MutableRoot implements Root {
                 if (ch instanceof PostValidationHook) {
                     postValidationHooks.add(ch);
                 } else if (ch != EmptyHook.INSTANCE) {
-                    hooks.add(ch);
+                    securityHooks.add(ch);
                 }
             }
 
             validators.addAll(sc.getValidators(workspaceName, subject.getPrincipals(), moveTracker));
         }
 
+        List<CommitHook> hooks = new ArrayList<>();
+        hooks.add(ResetCommitAttributeHook.INSTANCE);
+        boolean preflight = !Boolean.getBoolean(ContentRepositoryImpl.PROP_DISABLE_EARLY_INDEX_AUTHORIZATION_VALIDATION);
+        if (preflight) {
+            hooks.add((before, after, info) -> registerIndexAuthPreflight(after, info, securityHooks));
+        }
+        hooks.add(hook);
+        if (preflight) {
+            hooks.add(MutableRoot::unregisterIndexAuthPreflight);
+        }
+        hooks.addAll(securityHooks);
         if (!validators.isEmpty()) {
             hooks.add(new EditorHook(CompositeEditorProvider.compose(validators)));
         }
         hooks.addAll(postValidationHooks);
 
         return CompositeHook.compose(hooks);
+    }
+
+    /**
+     * O(1) hook registering a lazy authorization pre-flight in the {@link CommitContext}. It is only
+     * evaluated by {@code IndexUpdate} when {@code oak:index} changed, before any index editor is created.
+     * <p>
+     * The pre-flight deliberately validates the <em>full</em> commit diff rather than only the changed
+     * {@code oak:index} subtrees: permission evaluation is move-aware (the {@code MoveTracker} relates
+     * source and destination paths anywhere in the tree) and validators need the ancestor context of
+     * each change. Trade-off: mixed commits that touch {@code oak:index} (e.g. package installs) pay
+     * the authorization validation cost twice (here and in the final validator hook). Commits that
+     * do not touch {@code oak:index} never trigger it. The pre-flight is deduplicated by identity of
+     * the (before, after) states.
+     * <p>
+     * The {@code securityHooks} of {@link #getCommitHook()} run before the validators, as in the final
+     * validation. Their result is only used for the validation and then discarded.
+     */
+    private NodeState registerIndexAuthPreflight(NodeState after, CommitInfo info, List<CommitHook> securityHooks) {
+        Object cc = info.getInfo().get(CommitContext.NAME);
+        if (cc instanceof CommitContext) {
+            final NodeState[] lastValidated = {null, null};
+            CommitHook preflight = (b, a, i) -> {
+                if (!(b == lastValidated[0] && a == lastValidated[1])) {
+                    List<? extends ValidatorProvider> authorizationValidators =
+                            getAcConfig().getValidators(workspaceName, subject.getPrincipals(), moveTracker);
+                    if (!authorizationValidators.isEmpty()) {
+                        // e.g. VersionablePathHook: needed to evaluate permissions on new version histories
+                        NodeState candidate = CompositeHook.compose(securityHooks).processCommit(b, a, i);
+                        new EditorHook(CompositeEditorProvider.compose(authorizationValidators))
+                                .processCommit(b, candidate, i);
+                    }
+                    lastValidated[0] = b;
+                    lastValidated[1] = a;
+                }
+                return a;
+            };
+            ((CommitContext) cc).set(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT, preflight);
+        }
+        return after;
+    }
+
+    /**
+     * Drops the pre-flight closure once the index hooks ran, so observers never retain or invoke it.
+     */
+    static NodeState unregisterIndexAuthPreflight(NodeState before, NodeState after, CommitInfo info) {
+        Object cc = info.getInfo().get(CommitContext.NAME);
+        if (cc instanceof CommitContext) {
+            ((CommitContext) cc).remove(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT);
+        }
+        return after;
     }
 
     @Override
