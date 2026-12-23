@@ -27,8 +27,13 @@ import org.apache.jackrabbit.oak.api.PropertyState;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.api.Tree;
 import org.apache.jackrabbit.oak.api.Type;
+import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
+import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
 import org.apache.jackrabbit.oak.spi.security.OpenSecurityProvider;
+import org.apache.jackrabbit.oak.plugins.memory.MemoryNodeStore;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
+import org.apache.jackrabbit.oak.spi.state.NodeState;
+import org.apache.jackrabbit.oak.spi.state.NodeStore;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -53,9 +58,12 @@ public class MoveTest {
 
     private ContentSession session;
 
+    private NodeStore store;
+
     @Before
     public void setUp() throws Exception {
-        Oak oak = new Oak().with(new OpenSecurityProvider());
+        store = new MemoryNodeStore();
+        Oak oak = new Oak(store).with(new OpenSecurityProvider());
         session = oak.createContentSession();
         // Add test content
         Root root = session.getLatestRoot();
@@ -74,6 +82,21 @@ public class MoveTest {
     @After
     public void tearDown() {
         session = null;
+    }
+
+    @Test
+    public void moveToHiddenNameRejected() throws Exception {
+        Root root = session.getLatestRoot();
+        assertFalse(root.move("/x", "/:status"));
+        assertFalse(root.move("/x/xx", "/x/:data"));
+        root.commit();
+        Root fresh = session.getLatestRoot();
+        assertTrue(fresh.getTree("/x").exists());
+        assertTrue(fresh.getTree("/x/xx").exists());
+        NodeState persisted = store.getRoot();
+        assertFalse(persisted.hasChildNode(":status"));
+        assertTrue(persisted.getChildNode("x").exists());
+        assertFalse(persisted.getChildNode("x").hasChildNode(":data"));
     }
 
     @Test
@@ -567,6 +590,44 @@ public class MoveTest {
         assertFalse(xx.moveTo(y, "xx"));
         // must still have same parent
         assertEquals("/x", xx.getParent().getPath());
+    }
+
+    @Test
+    public void moveOutOfHiddenSubtree() throws Exception {
+        createHiddenContent();
+        Root root = session.getLatestRoot();
+        assertFalse(root.move("/:hidden/leaf", "/visibleLeaf"));
+        root.commit();
+        NodeState rs = store.getRoot();
+        assertTrue(rs.getChildNode(":hidden").hasChildNode("leaf"));
+        assertFalse(rs.hasChildNode("visibleLeaf"));
+    }
+
+    @Test
+    public void moveIntoHiddenSubtree() throws Exception {
+        createHiddenContent();
+        Root root = session.getLatestRoot();
+        assertFalse(root.move("/x", "/:hidden/sub/x"));
+        root.commit();
+        NodeState rs = store.getRoot();
+        assertTrue(rs.hasChildNode("x"));
+        assertFalse(rs.getChildNode(":hidden").getChildNode("sub").hasChildNode("x"));
+    }
+
+    @Test
+    public void selfMoveOnHiddenPath() throws Exception {
+        createHiddenContent();
+        Root root = session.getLatestRoot();
+        assertFalse(root.move("/:hidden", "/:hidden"));
+        assertFalse(root.move("/:hidden/leaf", "/:hidden/leaf"));
+    }
+
+    private void createHiddenContent() throws Exception {
+        NodeBuilder b = store.getRoot().builder();
+        NodeBuilder h = b.child(":hidden");
+        h.child("leaf");
+        h.child("sub");
+        store.merge(b, EmptyHook.INSTANCE, CommitInfo.EMPTY);
     }
 
     private void assertChildOrder(Tree tree, String... names) {

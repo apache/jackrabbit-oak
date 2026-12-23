@@ -30,6 +30,10 @@ import java.util.Map;
 import javax.jcr.RepositoryException;
 
 import org.apache.jackrabbit.oak.namepath.NameMapper;
+import org.apache.jackrabbit.oak.plugins.memory.EmptyNodeState;
+import org.apache.jackrabbit.oak.plugins.name.Namespaces;
+import org.apache.jackrabbit.oak.plugins.tree.factories.RootFactory;
+import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.junit.Test;
 
 public class GlobalNameMapperTest {
@@ -42,6 +46,47 @@ public class GlobalNameMapperTest {
             "quu", "http://www.example.com/quu");
 
     private NameMapper mapper = new GlobalNameMapper(NAMESPACES);
+
+    @Test
+    public void testEmptyPrefixInNsData() {
+        NodeBuilder b = EmptyNodeState.EMPTY_NODE.builder();
+        b.child("jcr:system").child("rep:namespaces").child("rep:nsdata")
+                .setProperty(Namespaces.encodeUri("urn:test"), "");
+        GlobalNameMapper m = new GlobalNameMapper(b.getNodeState());
+        assertNull(m.getOakPrefixOrNull("urn:test"));
+        assertNull(m.getOakNameOrNull("{urn:test}status"));
+        assertEquals("", m.getOakPrefixOrNull(""));
+        assertEquals("foo", m.getOakNameOrNull("{}foo"));
+
+        for (String bad : new String[] {"", ":x", "a:b", "x/", " a", "a ", "{}", "{internal}"}) {
+            NodeBuilder nb = EmptyNodeState.EMPTY_NODE.builder();
+            nb.child("jcr:system").child("rep:namespaces").child("rep:nsdata")
+                    .setProperty(Namespaces.encodeUri("urn:test"), bad);
+            GlobalNameMapper gm = new GlobalNameMapper(nb.getNodeState());
+            assertNull(bad, gm.getOakPrefixOrNull("urn:test"));
+            assertNull(bad, gm.getOakNameOrNull("{urn:test}status"));
+        }
+    }
+
+    @Test
+    public void testDigitLeadingPrefixBackwardsCompatible() {
+        NodeBuilder nb = EmptyNodeState.EMPTY_NODE.builder();
+        nb.child("jcr:system").child("rep:namespaces").child("rep:nsdata")
+                .setProperty(Namespaces.encodeUri("urn:test"), "1ns");
+        GlobalNameMapper gm = new GlobalNameMapper(nb.getNodeState());
+        assertEquals("1ns", gm.getOakPrefixOrNull("urn:test"));
+        assertEquals("1ns:status", gm.getOakNameOrNull("{urn:test}status"));
+    }
+
+    @Test
+    public void testEmptyPrefixInNsDataLocalMapping() {
+        NodeBuilder b = EmptyNodeState.EMPTY_NODE.builder();
+        b.child("jcr:system").child("rep:namespaces").child("rep:nsdata")
+                .setProperty(Namespaces.encodeUri("urn:test"), "");
+        LocalNameMapper m = new LocalNameMapper(
+                RootFactory.createReadOnlyRoot(b.getNodeState()), Map.of("p", "urn:test"));
+        assertNull(m.getOakNameOrNull("p:status"));
+    }
 
     @Test
     public void testEmptyName() throws RepositoryException {
