@@ -141,6 +141,46 @@ public class CacheTest {
         }
     }
 
+    @Test
+    public void keepsCompatibleReadGenerationWhenReadOnlyIncompatibleWriteGenerationIsSkipped() throws Exception {
+        File directory = temporaryFolder.newFolder();
+        PersistentCache current = new PersistentCache(directory.getAbsolutePath());
+        try {
+            current.<String, String>openMap(0, "test", null).put("key", "current");
+        } finally {
+            current.close();
+        }
+        File compatibleGeneration = new File(directory, "cache-0.data");
+        File incompatibleGeneration = new File(directory, "cache-1.data");
+        copyFormat2Cache(incompatibleGeneration);
+        try {
+            assumeTrue("The filesystem must support a read-only file in a writable directory",
+                    Files.isWritable(directory.toPath()) && incompatibleGeneration.setReadOnly()
+                            && !Files.isWritable(incompatibleGeneration.toPath()));
+
+            PersistentCache upgraded = new PersistentCache(directory.getAbsolutePath());
+            try {
+                assertEquals("current", upgraded.<String, String>openMap(0, "test", null).get("key"));
+                upgraded.<String, String>openMap(2, "test", null).put("key", "rebuilt");
+                assertEquals(0, upgraded.getExceptionCount());
+            } finally {
+                upgraded.close();
+            }
+
+            PersistentCache restarted = new PersistentCache(directory.getAbsolutePath());
+            try {
+                assertEquals("rebuilt", restarted.<String, String>openMap(2, "test", null).get("key"));
+                assertEquals(0, restarted.getExceptionCount());
+                assertFalse(compatibleGeneration.exists());
+                assertTrue(incompatibleGeneration.exists());
+            } finally {
+                restarted.close();
+            }
+        } finally {
+            incompatibleGeneration.setWritable(true);
+        }
+    }
+
     private void copyFormat2Cache(File destination) throws IOException {
         // H2 2.1.214 wrote this format-2 store with the map "test" and entry "key" -> "old".
         try (InputStream fixture = getClass().getResourceAsStream("mvstore-format-2.data")) {

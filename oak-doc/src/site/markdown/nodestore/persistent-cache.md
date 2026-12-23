@@ -129,8 +129,12 @@ caches do not have meaningful values. These are: `totalLoadTime`,
 Internally, the persistent cache uses a key-value store 
 (basically a java.util.Map), which is persisted to disk.
 The persistent cache uses [H2 MVStore](https://www.h2database.com/html/mvstore.html).
-When the persistent cache is enabled, use the H2 version supplied or expected by your
-Oak release. For OSGi, deploy the matching H2 bundle alongside `oak-store-document`.
+The H2 dependency of `oak-store-document` is optional, so add H2 whenever the persistent
+cache or the journal cache is enabled. `DocumentNodeStoreService` enables both by default;
+they are only disabled with `persistentCache="-"` and `journalCache="-"`.
+Use the H2 version of your Oak release: Oak builds that use H2 2.2.224 require H2 2.2.x.
+For OSGi, deploy the matching H2 bundle alongside `oak-store-document`. With an older or
+missing H2 bundle, the cache cannot be created and the DocumentNodeStore does not start.
 Oak builds that use H2 2.2.224 have this dependency:
 
     <dependency>
@@ -143,6 +147,11 @@ When H2 rejects a cache file's format during startup, Oak logs the affected gene
 and rebuilds the cache from the DocumentStore as data is accessed. If Oak cannot remove
 an incompatible file, it skips that file and uses a new generation when necessary.
 An H2 JDBC database used as the DocumentStore requires a separate database migration.
+
+Cache files written by H2 2.2 cannot be read by Oak releases that use H2 2.1.x, and those
+releases do not rebuild them. Before downgrading to such a release, stop the instance and
+delete the `cache-*.data` files in the persistent cache and journal cache directories;
+Oak rebuilds them from the DocumentStore.
 
 
 
