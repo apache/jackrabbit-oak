@@ -48,7 +48,7 @@ public class IndexingProgressReporter implements NodeTraversalCallback {
     private final IndexUpdateCallback updateCallback;
     private final NodeTraversalCallback traversalCallback;
     private final Map<String, IndexUpdateState> indexUpdateStates = new HashMap<>();
-    private long traversalCount;
+    private volatile long traversalCount;
     private String messagePrefix = INDEX_MSG;
     private TraversalRateEstimator traversalRateEstimator = new SimpleRateEstimator();
     private NodeCountEstimator nodeCountEstimator = NodeCountEstimator.NOOP;
@@ -62,6 +62,10 @@ public class IndexingProgressReporter implements NodeTraversalCallback {
 
     public Editor wrapProgress(Editor editor) {
         return ProgressTrackingEditor.wrap(editor, this);
+    }
+
+    public long getTraversalCount() {
+        return traversalCount;
     }
 
     /**

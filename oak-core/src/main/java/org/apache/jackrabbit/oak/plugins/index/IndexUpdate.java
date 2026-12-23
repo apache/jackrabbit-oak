@@ -65,6 +65,7 @@ import org.apache.jackrabbit.oak.spi.state.NodeState;
 import org.apache.jackrabbit.oak.spi.state.NodeStateUtils;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
 import org.apache.jackrabbit.oak.spi.state.ReadOnlyBuilder;
+import org.apache.jackrabbit.oak.spi.toggle.Feature;
 import org.apache.jackrabbit.util.ISO8601;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -203,13 +204,17 @@ public class IndexUpdate implements Editor, PathSource {
         }
 
         // no-op when reindex is empty
-        CommitFailedException exception = EditorDiff.process(
-                VisibleEditor.wrap(wrapProgress(CompositeEditor.compose(List.copyOf(reindex.values())))),
-                MISSING_NODE,
-                after);
-        rootState.progressReporter.reindexingTraversalEnd();
-        if (exception != null) {
-            throw exception;
+        try (ReindexProgress progress = reindex.isEmpty() ? null : ReindexProgress.start(
+                rootState.reindexProgressStore, rootState.progressReporter, rootState.reindexProgressFeature)) {
+            CommitFailedException exception = EditorDiff.process(
+                    VisibleEditor.wrap(wrapProgress(CompositeEditor.compose(List.copyOf(reindex.values())))),
+                    MISSING_NODE,
+                    after);
+            if (exception != null) {
+                throw exception;
+            }
+        } finally {
+            rootState.progressReporter.reindexingTraversalEnd();
         }
 
         for (Editor editor : editors) {
@@ -243,6 +248,11 @@ public class IndexUpdate implements Editor, PathSource {
 
     public void setIgnoreReindexFlags(boolean ignoreReindexFlag) {
         rootState.setIgnoreReindexFlags(ignoreReindexFlag);
+    }
+
+    void setReindexProgress(NodeStore store, Feature feature) {
+        rootState.reindexProgressStore = store;
+        rootState.reindexProgressFeature = feature;
     }
 
     /**
@@ -690,6 +700,8 @@ public class IndexUpdate implements Editor, PathSource {
         private int changedPropertyCount;
         private MissingIndexProviderStrategy missingProvider = new MissingIndexProviderStrategy();
         private IndexDefinitionAudit indexDefinitionAudit;
+        private NodeStore reindexProgressStore;
+        private Feature reindexProgressFeature;
 
         private IndexUpdateRootState(IndexEditorProvider provider, String async, NodeState root,
                                      NodeBuilder builder, IndexUpdateCallback updateCallback,
