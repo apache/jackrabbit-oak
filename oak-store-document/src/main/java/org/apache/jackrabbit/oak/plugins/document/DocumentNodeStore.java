@@ -56,6 +56,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
@@ -438,6 +440,9 @@ public final class DocumentNodeStore
      */
     private final Cache<NamePathRev, DocumentNodeState.Children> nodeChildrenCache;
     private final CacheStats nodeChildrenCacheStats;
+    private final boolean caffeineCacheEnabled;
+    private final ConcurrentMap<NamePathRev, CompletableFuture<DocumentNodeState.Children>> childrenLoads =
+            new ConcurrentHashMap<>();
 
     /**
      * The change log to keep track of commits for diff operations.
@@ -688,6 +693,7 @@ public final class DocumentNodeStore
 
         nodeChildrenCache = builder.buildChildrenCache(this);
         nodeChildrenCacheStats = builder.newCacheStatsAdapter(nodeChildrenCache, "Document-NodeChildren", builder.getChildrenCacheSize());
+        caffeineCacheEnabled = builder.isCaffeineCacheEnabled();
 
         diffCache = builder.getDiffCache(this.clusterId);
 
@@ -1462,7 +1468,9 @@ public final class DocumentNodeStore
         final RevisionVector readRevision = parent.getLastRevision();
         try {
             NamePathRev key = childNodeCacheKey(path, readRevision, name);
-            DocumentNodeState.Children children = nodeChildrenCache.get(key, k -> readChildren(parent, name, limit));
+            DocumentNodeState.Children children = caffeineCacheEnabled
+                    ? getOrLoadChildren(key, parent, name, limit)
+                    : nodeChildrenCache.get(key, k -> readChildren(parent, name, limit));
             if (children.children.size() < limit && children.hasMore) {
                 // not enough children loaded - load more,
                 // and put that in the cache
@@ -1476,6 +1484,47 @@ public final class DocumentNodeStore
             throw DocumentStoreException.convert(e,
                     "Error occurred while fetching children for path "
                             + path);
+        }
+    }
+
+    private DocumentNodeState.Children getOrLoadChildren(NamePathRev key, AbstractDocumentNodeState parent,
+                                                         String name, int limit) {
+        DocumentNodeState.Children children = nodeChildrenCache.getIfPresent(key);
+        if (children != null) {
+            return children;
+        }
+
+        // Share the load without holding Caffeine's mapping lock. The node loader invoked by
+        // readChildren can warm the children cache from persistence while the query is in flight.
+        CompletableFuture<DocumentNodeState.Children> load = new CompletableFuture<>();
+        CompletableFuture<DocumentNodeState.Children> pending = childrenLoads.putIfAbsent(key, load);
+        if (pending == null) {
+            try {
+                // Run inline while letting the future publish any failure to waiting readers.
+                load.completeAsync(() -> {
+                    // A previous load may have filled the cache after this reader missed.
+                    DocumentNodeState.Children cached = nodeChildrenCache.asMap().get(key);
+                    if (cached != null) {
+                        return cached;
+                    }
+                    DocumentNodeState.Children loaded = readChildren(parent, name, limit);
+                    return nodeChildrenCache.get(key, k -> loaded);
+                }, Runnable::run);
+            } finally {
+                childrenLoads.remove(key, load);
+            }
+        }
+
+        try {
+            return (pending == null ? load : pending).join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException failure) {
+                throw failure;
+            }
+            if (e.getCause() instanceof Error failure) {
+                throw failure;
+            }
+            throw e;
         }
     }
 
