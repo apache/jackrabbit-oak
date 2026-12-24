@@ -33,9 +33,8 @@ import org.apache.lucene.store.IndexOutput;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.invocation.InvocationOnMock;
-import org.mockito.stubbing.Answer;
 
 import java.io.File;
 import java.io.IOException;
@@ -211,11 +210,8 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     @Test
     public void concurrentPrefetch() throws Exception {
-        setupCopiers(2, invocation -> {
-            // Let the first copy finish before the secondary readers start their timed wait.
-            firstCoRFutre.get(10, TimeUnit.SECONDS);
-            return invocation.callRealMethod();
-        });
+        // Let the first copy finish before the secondary readers start their timed wait.
+        setupCopiers(2, () -> firstCoRFutre.get(10, TimeUnit.SECONDS));
         // let of go of CoR1 to finish its work
         firstCoRBlocker.countDown();
 
@@ -232,7 +228,8 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     @Test
     public void concurrentPrefetchWithTimeout() throws Exception {
-        setupCopiers(2, InvocationOnMock::callRealMethod);
+        // setup one primary CoR and 2 subsequent ones to read. Each would run concurrently.
+        setupCopiers(2, () -> { });
 
         // don't unblock firstCor so that leeching CoRs time out
         waitForLeechingCoRsToFinish();
@@ -253,12 +250,12 @@ public class ConcurrentCopyOnReadDirectoryTest {
         }
     }
 
-    private void setupCopiers(int numLeechers, Answer<Object> waitForCopy) throws Exception {
+    private void setupCopiers(int numLeechers, Executable beforeWait) throws Exception {
         // 1 thread each for leeching copier and another one for the first one
         executorService = Executors.newFixedThreadPool(numLeechers + 1);
 
         setupFirstCoR();
-        setupLeechingCoRs(numLeechers, waitForCopy);
+        setupLeechingCoRs(numLeechers, beforeWait);
     }
 
     private void setupFirstCoR() throws Exception {
@@ -281,12 +278,13 @@ public class ConcurrentCopyOnReadDirectoryTest {
         firstCoRWaiter.await();
     }
 
-    private void setupLeechingCoRs(int numLeechers, Answer<Object> waitForCopy) throws Exception {
+    private void setupLeechingCoRs(int numLeechers, Executable beforeWait) throws Exception {
         CountDownLatch leechingCoRsWaiter = new CountDownLatch(numLeechers);
         LuceneNgIndexCopier blockingCopier = spy(copier);
-        doAnswer(invocation -> {
+        doAnswer(invocationOnMock -> {
             leechingCoRsWaiter.countDown();
-            return waitForCopy.answer(invocation);
+            beforeWait.execute();
+            return invocationOnMock.callRealMethod();
         }).when(blockingCopier).waitForCopyCompletion(any(), anyLong());
 
         for (int i = 0; i < numLeechers; i++) {
