@@ -34,6 +34,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 
 import java.io.File;
 import java.io.IOException;
@@ -56,6 +58,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -208,8 +211,11 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     @Test
     public void concurrentPrefetch() throws Exception {
-        // setup one primary CoR and 2 subsequent ones to read. Each would run concurrently.
-        setupCopiers(2);
+        setupCopiers(2, invocation -> {
+            // Let the first copy finish before the secondary readers start their timed wait.
+            firstCoRFutre.get(10, TimeUnit.SECONDS);
+            return invocation.callRealMethod();
+        });
         // let of go of CoR1 to finish its work
         firstCoRBlocker.countDown();
 
@@ -226,8 +232,7 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     @Test
     public void concurrentPrefetchWithTimeout() throws Exception {
-        // setup one primary CoR and 2 subsequent ones to read. Each would run concurrently.
-        setupCopiers(2);
+        setupCopiers(2, InvocationOnMock::callRealMethod);
 
         // don't unblock firstCor so that leeching CoRs time out
         waitForLeechingCoRsToFinish();
@@ -248,12 +253,12 @@ public class ConcurrentCopyOnReadDirectoryTest {
         }
     }
 
-    private void setupCopiers(int numLeechers) throws Exception {
+    private void setupCopiers(int numLeechers, Answer<Object> waitForCopy) throws Exception {
         // 1 thread each for leeching copier and another one for the first one
         executorService = Executors.newFixedThreadPool(numLeechers + 1);
 
         setupFirstCoR();
-        setupLeechingCoRs(numLeechers);
+        setupLeechingCoRs(numLeechers, waitForCopy);
     }
 
     private void setupFirstCoR() throws Exception {
@@ -276,22 +281,21 @@ public class ConcurrentCopyOnReadDirectoryTest {
         firstCoRWaiter.await();
     }
 
-    private void setupLeechingCoRs(int numLeechers) throws Exception {
+    private void setupLeechingCoRs(int numLeechers, Answer<Object> waitForCopy) throws Exception {
         CountDownLatch leechingCoRsWaiter = new CountDownLatch(numLeechers);
-        // Create a blocking copier for leeching CoRs to signal when it starts to wait for it to wait for copy completion
         LuceneNgIndexCopier blockingCopier = spy(copier);
-        doAnswer(invocationOnMock -> {
+        doAnswer(invocation -> {
             leechingCoRsWaiter.countDown();
-            return invocationOnMock.callRealMethod();
-        }).when(blockingCopier).isCopyInProgress(any());
+            return waitForCopy.answer(invocation);
+        }).when(blockingCopier).waitForCopyCompletion(any(), anyLong());
 
         for (int i = 0; i < numLeechers; i++) {
             final String leecherName = "CoR-" + (i + 1);
             leechingCoRFutures.add(executorService.submit(() -> createLeechingCoR(blockingCopier, defn, leecherName)));
         }
 
-        // wait for leeching CoRs to start
-        leechingCoRsWaiter.await();
+        assertTrue(leechingCoRsWaiter.await(10, TimeUnit.SECONDS),
+                "Secondary readers must reach the wait for the in-progress copy");
     }
 
     private String createLeechingCoR(LuceneNgIndexCopier blockingCopier, LuceneNgIndexDefinition defn, String threadName) {
