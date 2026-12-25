@@ -19,6 +19,7 @@ package org.apache.jackrabbit.oak.plugins.document;
 import java.text.SimpleDateFormat;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 
@@ -223,7 +224,7 @@ final class DocumentNodeStoreMBeanImpl extends AnnotatedStandardMBean implements
 
     @Override
     public String cleanIndividualCache(String name) {
-        switch(name.toUpperCase()) {
+        switch(name.toUpperCase(Locale.ROOT)) {
             case "DIFF":
                 nodeStore.getDiffCache().invalidateAll();
                 return "DiffCache invalidated.";
