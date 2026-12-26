@@ -23,6 +23,7 @@ import static org.apache.jackrabbit.oak.commons.PathUtils.concat;
 import static org.apache.jackrabbit.oak.commons.PathUtils.getName;
 import static org.apache.jackrabbit.oak.commons.PathUtils.getParentPath;
 import static org.apache.jackrabbit.oak.commons.PathUtils.isAncestor;
+import static org.apache.jackrabbit.oak.spi.state.NodeStateUtils.isHiddenPath;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -193,7 +194,12 @@ class MutableRoot implements Root, PermissionAware {
 
     @Override
     public boolean move(String sourcePath, String destPath) {
-        if (isAncestor(requireNonNull(sourcePath), requireNonNull(destPath))) {
+        requireNonNull(sourcePath);
+        requireNonNull(destPath);
+        if (isHiddenPath(sourcePath) || isHiddenPath(destPath)) {
+            return false;
+        }
+        if (isAncestor(sourcePath, destPath)) {
             return false;
         } else if (sourcePath.equals(destPath)) {
             return true;
