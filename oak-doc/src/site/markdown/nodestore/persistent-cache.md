@@ -49,12 +49,13 @@ relative to the `repository.home` directory. If no repository home directory is
 configured, the directory is relative to the current working directory. Oak
 versions prior to 1.6 always resolve to the current working directory and ignore
 the `repository.home` configuration.
-By default, there are at most two files (two generations) with the name "cache-x.data", 
-where x is an incrementing number (0, 1,...). 
-A file is at most 1 GB by default. 
-If the file is larger, the next file is created, and if there are more than two files, 
-the oldest one is removed.
-If data from the older file is accessed, it is copied to the latest file.
+Oak uses up to two active cache generations in files named `cache-x.data`,
+where x is an incrementing number (0, 1,...).
+When the write generation exceeds the default 1 GB limit, Oak creates the next
+generation. If two generations were already active, Oak retires the oldest one.
+Read-only or otherwise undeletable cache files can remain on disk alongside the
+active generations.
+If data from the older active generation is accessed, it is copied to the latest file.
 That way, data that is not recently read will eventually be removed.
 
 The following other configuration options are available:
@@ -127,15 +128,29 @@ caches do not have meaningful values. These are: `totalLoadTime`,
 
 Internally, the persistent cache uses a key-value store 
 (basically a java.util.Map), which is persisted to disk.
-The current key-value store backend is the [H2 MVStore](http://www.h2database.com/html/mvstore.html).
-This library is only needed if the persistent cache is configured.
-Version 1.4.185 or newer is needed.
+The persistent cache uses [H2 MVStore](https://www.h2database.com/html/mvstore.html).
+The H2 dependency of `oak-store-document` is optional, so add H2 whenever the persistent
+cache or the journal cache is enabled. `DocumentNodeStoreService` enables both by default;
+they are only disabled with `persistentCache="-"` and `journalCache="-"`.
+Use the H2 version of your Oak release: Oak builds that use H2 2.2.224 require H2 2.2.x.
+For OSGi, deploy the matching H2 bundle alongside `oak-store-document`. With an older or
+missing H2 bundle, the cache cannot be created and the DocumentNodeStore does not start.
+Oak builds that use H2 2.2.224 have this dependency:
 
     <dependency>
         <groupId>com.h2database</groupId>
-        <artifactId>h2-mvstore</artifactId>
-        <version>1.4.185</version>
+        <artifactId>h2</artifactId>
+        <version>2.2.224</version>
     </dependency>
 
+When H2 rejects a cache file's format during startup, Oak logs the affected generation
+and rebuilds the cache from the DocumentStore as data is accessed. If Oak cannot remove
+an incompatible file, it skips that file and uses a new generation when necessary.
+An H2 JDBC database used as the DocumentStore requires a separate database migration.
 
+Cache files written by H2 2.2 cannot be read by Oak releases that use H2 2.1.x, and those
+releases do not rebuild them. Before downgrading to such a release, stop the instance and
+delete the `cache-*.data` files in the persistent cache and journal cache directories;
+Oak rebuilds them from the DocumentStore. Releases that already rebuild incompatible cache
+files, including this one, need no manual step when H2 reports a file format it cannot use.
 
