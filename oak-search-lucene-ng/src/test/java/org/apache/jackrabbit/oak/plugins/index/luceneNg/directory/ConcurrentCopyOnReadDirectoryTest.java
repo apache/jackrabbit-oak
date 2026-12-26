@@ -208,12 +208,13 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     @Test
     public void concurrentPrefetch() throws Exception {
-        // setup one primary CoR and 2 subsequent ones to read. Each would run concurrently.
+        // Let the test's future joins detect a missed signal before the real wait can time out.
+        System.setProperty(WAIT_OTHER_COPY_SYSPROP_NAME, Long.toString(TimeUnit.MINUTES.toMillis(1)));
         setupCopiers(2);
-        // let of go of CoR1 to finish its work
+        // Both secondary readers are about to await the first copy.
         firstCoRBlocker.countDown();
 
-        assertNull(firstCoRFutre.get(), "First CoR must not throw exception");
+        assertNull(firstCoRFutre.get(10, TimeUnit.SECONDS), "First CoR must not throw exception");
 
         waitForLeechingCoRsToFinish();
 
@@ -235,7 +236,7 @@ public class ConcurrentCopyOnReadDirectoryTest {
         // let it go now as leeching CoRs have finished
         firstCoRBlocker.countDown();
 
-        assertNull(firstCoRFutre.get(), "First CoR must not throw exception");
+        assertNull(firstCoRFutre.get(10, TimeUnit.SECONDS), "First CoR must not throw exception");
 
         IndexInput input = firstCoR.openInput("file", IOContext.READ);
         assertFalse(input.toString().startsWith(REMOTE_INPUT_PREFIX),
@@ -278,11 +279,17 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     private void setupLeechingCoRs(int numLeechers) throws Exception {
         CountDownLatch leechingCoRsWaiter = new CountDownLatch(numLeechers);
-        // Create a blocking copier for leeching CoRs to signal when it starts to wait for it to wait for copy completion
+        ThreadLocal<Integer> copyChecks = ThreadLocal.withInitial(() -> 0);
         LuceneNgIndexCopier blockingCopier = spy(copier);
         doAnswer(invocationOnMock -> {
-            leechingCoRsWaiter.countDown();
-            return invocationOnMock.callRealMethod();
+            boolean inProgress = (boolean) invocationOnMock.callRealMethod();
+            int check = copyChecks.get() + 1;
+            copyChecks.set(check);
+            // Each reader's second check holds the lock that the first copy needs to signal completion.
+            if (check == 2 && inProgress) {
+                leechingCoRsWaiter.countDown();
+            }
+            return inProgress;
         }).when(blockingCopier).isCopyInProgress(any());
 
         for (int i = 0; i < numLeechers; i++) {
@@ -290,8 +297,8 @@ public class ConcurrentCopyOnReadDirectoryTest {
             leechingCoRFutures.add(executorService.submit(() -> createLeechingCoR(blockingCopier, defn, leecherName)));
         }
 
-        // wait for leeching CoRs to start
-        leechingCoRsWaiter.await();
+        assertTrue(leechingCoRsWaiter.await(10, TimeUnit.SECONDS),
+                "Secondary readers must reach the wait for the in-progress copy");
     }
 
     private String createLeechingCoR(LuceneNgIndexCopier blockingCopier, LuceneNgIndexDefinition defn, String threadName) {
@@ -310,7 +317,7 @@ public class ConcurrentCopyOnReadDirectoryTest {
 
     private void waitForLeechingCoRsToFinish() throws Exception {
         for (Future<String> corFuture : leechingCoRFutures) {
-            assertNull(corFuture.get(), "Leeching CoR must not throw exception");
+            assertNull(corFuture.get(10, TimeUnit.SECONDS), "Leeching CoR must not throw exception");
         }
     }
 
