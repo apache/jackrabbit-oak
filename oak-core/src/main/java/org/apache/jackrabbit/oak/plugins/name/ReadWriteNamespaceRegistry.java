@@ -86,6 +86,7 @@ public abstract class ReadWriteNamespaceRegistry
             throw new NamespaceException(
                     "Cannot remap the default empty namespace");
         }
+        // Reject prefixes that lookup would ignore before changing any mappings.
         if (!NamespacePrefixValidator.isValidNonDefaultPrefix(prefix)) {
             throw new NamespaceException("Not a valid namespace prefix: " + prefix);
         }

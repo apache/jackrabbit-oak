@@ -64,6 +64,10 @@ public class NamespaceRegistryTest {
             String uri = "urn:test:prefix";
             registry.registerNamespace("1ns", uri);
 
+            String freshUri = "urn:test:fresh-prefix";
+            assertThrows(NamespaceException.class, () -> registry.registerNamespace("{}", freshUri));
+            assertThrows(NamespaceException.class, () -> registry.getPrefix(freshUri));
+
             assertThrows(NamespaceException.class, () -> registry.registerNamespace("{}", uri));
             assertThrows(NamespaceException.class, () -> registry.registerNamespace("{internal}", uri));
             assertFalse(root.hasPendingChanges());
