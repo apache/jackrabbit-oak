@@ -43,6 +43,7 @@ import static org.apache.jackrabbit.oak.plugins.tree.TreeConstants.OAK_CHILD_ORD
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
@@ -82,6 +83,15 @@ public class MoveTest {
     @After
     public void tearDown() {
         session = null;
+    }
+
+    @Test
+    public void moveWithHiddenPathOnClosedRoot() throws Exception {
+        Root root = session.getLatestRoot();
+        session.close();
+
+        assertThrows(IllegalStateException.class, () -> root.move("/x", "/:hidden"));
+        assertThrows(IllegalStateException.class, () -> root.move("/:hidden", "/y"));
     }
 
     @Test

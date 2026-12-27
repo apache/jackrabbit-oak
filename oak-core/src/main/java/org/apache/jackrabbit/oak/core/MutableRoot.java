@@ -197,6 +197,7 @@ class MutableRoot implements Root, PermissionAware {
         requireNonNull(sourcePath);
         requireNonNull(destPath);
         if (isHiddenPath(sourcePath) || isHiddenPath(destPath)) {
+            checkLive();
             return false;
         }
         if (isAncestor(sourcePath, destPath)) {
