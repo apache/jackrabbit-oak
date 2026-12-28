@@ -45,7 +45,7 @@
         <configuration>
           <instructions>
             <Import-Package>
-              com.codahale.metrics*;version="[3.1, 4)";resolution:=optional,
+              com.codahale.metrics*;version="[4.0, 5)";resolution:=optional,
               *
             </Import-Package>
             <Export-Package>
@@ -293,6 +293,11 @@
     <dependency>
       <groupId>io.dropwizard.metrics</groupId>
       <artifactId>metrics-core</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.dropwizard.metrics</groupId>
+      <artifactId>metrics-jmx</artifactId>
       <optional>true</optional>
     </dependency>
 

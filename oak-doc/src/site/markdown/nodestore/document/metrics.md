@@ -31,6 +31,19 @@ There are different types of metrics used by the `DocumentNodeStore` and the
 - Timer: measures the rate of an event or action per second and provides
   information on the distribution of the duration (percentiles).
 
+## Runtime requirements
+
+The Metrics provider requires both `io.dropwizard.metrics:metrics-core` and
+`io.dropwizard.metrics:metrics-jmx` 4.x at runtime. OSGi deployments must provision
+both bundles. Non-OSGi applications that construct `MetricStatisticsProvider`
+must declare both dependencies because they are optional dependencies of `oak-core`.
+
+The `StatisticsProviderFactory` default `AUTO` mode uses `DefaultStatisticsProvider`
+when Metrics support is unavailable, without registering the Oak `MetricRegistry`
+service or Metrics MBeans. Missing JMX support with Metrics core present produces
+a warning. An explicit `providerType=METRIC` requires both libraries and fails
+activation with a dependency error if either is unavailable.
+
 ## DocumentNodeStore
 
 The following `DocumentNodeStore` Counter metrics are available, independent of

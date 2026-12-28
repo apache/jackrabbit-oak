@@ -36,6 +36,7 @@ import javax.inject.Inject;
 import javax.jcr.Repository;
 import javax.jcr.RepositoryException;
 
+import com.codahale.metrics.MetricRegistry;
 import org.apache.jackrabbit.oak.plugins.document.spi.lease.LeaseFailureHandler;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
 import org.junit.Test;
@@ -179,6 +180,14 @@ public class OSGiIT {
                 : context.getAllServiceReferences(null, null)) {
             System.out.println(reference);
         }
+    }
+
+    /**
+     * Verifies that AUTO activates the Metrics provider with the provisioned bundles.
+     */
+    @Test
+    public void testMetricStatisticsProvider() throws InvalidSyntaxException {
+        assertEquals(1, context.getServiceReferences(MetricRegistry.class, "(name=oak)").size());
     }
 
     @Inject
