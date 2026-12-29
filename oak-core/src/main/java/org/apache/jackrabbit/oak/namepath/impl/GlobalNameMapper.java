@@ -41,6 +41,7 @@ import javax.jcr.RepositoryException;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.api.Tree;
 import org.apache.jackrabbit.oak.namepath.NameMapper;
+import org.apache.jackrabbit.oak.plugins.name.Namespaces;
 import org.apache.jackrabbit.oak.spi.namespace.NamespaceConstants;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.state.NodeState;
@@ -225,7 +226,16 @@ public class GlobalNameMapper implements NameMapper {
             return uri;
         }
 
-        return getNsData(encodeUri(uri));
+        String prefix = getNsData(encodeUri(uri));
+        // Reject empty, colon-, slash-, or invalid-name prefixes (e.g. "", ":x", "x/") that map to hidden names
+        return isValidOakPrefix(prefix) ? prefix : null;
+    }
+
+    private static boolean isValidOakPrefix(@Nullable String prefix) {
+        return prefix != null
+                && Namespaces.isValidPrefix(prefix)
+                && Namespaces.isValidLocalName(prefix)
+                && !isExpandedName(prefix);
     }
 
     @Nullable

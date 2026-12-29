@@ -56,7 +56,8 @@ public interface Root {
      * <ul>
      *     <li>the tree at {@code sourcePath} does not exist or is not accessible,</li>
      *     <li>the parent of the tree at {@code destinationPath} does not exist or is not accessible,</li>
-     *     <li>a tree already exists at {@code destinationPath}.</li>
+     *     <li>a tree already exists at {@code destinationPath},</li>
+     *     <li>either path contains a hidden name, i.e. a name starting with {@code ':'}.</li>
      * </ul>
      * If a tree at {@code destinationPath} exists but is not accessible to the
      * editing content session this method succeeds but a subsequent
