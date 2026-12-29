@@ -332,6 +332,8 @@ public class PersistentCache implements Broadcaster.Listener {
                     throw e;
                 }
                 boolean removed = removeIncompatibleGeneration(Path.of(fileName), e);
+                LOG.info("Incompatible persistent cache generation {} removed: {}", fileName, removed);
+
                 if (readOnly || !removed) {
                     // Only the write generation needs to be recreated.
                     skipped = true;
