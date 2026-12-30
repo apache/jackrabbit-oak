@@ -423,6 +423,7 @@ public class ElasticRequestHandler {
     }
 
     // responseHandler is no longer used, but this package is exported: removing it would break the OSGi baseline
+    @SuppressWarnings("java:S1172")
     public ElasticFacetProvider getAsyncFacetProvider(ElasticConnection connection, ElasticResponseHandler responseHandler) {
         return requiresFacets()
                 ? ElasticFacetProvider.getProvider(planResult.indexDefinition.getSecureFacetConfiguration(), connection,

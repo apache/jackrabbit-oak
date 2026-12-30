@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
 import org.apache.jackrabbit.oak.spi.query.Filter;
 import org.apache.lucene.document.Document;
@@ -104,7 +105,7 @@ public class LuceneNgSecureSortedSetDocValuesFacetCounts extends SortedSetDocVal
             return false;
         }
         String nodePath = pathField.stringValue();
-        String itemPath = FieldNames.NODE_NAME.equals(dim) ? nodePath : nodePath + "/" + dim;
+        String itemPath = FieldNames.NODE_NAME.equals(dim) ? nodePath : PathUtils.concat(nodePath, dim);
         return filter.isAccessible(itemPath);
     }
 
