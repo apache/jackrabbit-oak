@@ -521,9 +521,17 @@ public class SecurityProviderRegistration {
                 properties
         );
 
+        boolean keepRegistration;
         synchronized (this) {
-            this.registration = registration;
+            keepRegistration = preconditions.areSatisfied();
+            if (keepRegistration) {
+                this.registration = registration;
+            }
             this.registering = false;
+        }
+        if (!keepRegistration) {
+            registration.unregister();
+            return;
         }
 
         closer = Closer.create();

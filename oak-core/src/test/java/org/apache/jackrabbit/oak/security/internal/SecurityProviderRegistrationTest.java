@@ -73,7 +73,10 @@ import org.apache.sling.testing.mock.osgi.junit.OsgiContext;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Rule;
 import org.junit.Test;
+import org.osgi.framework.BundleContext;
 import org.osgi.framework.Constants;
+import org.osgi.framework.ServiceEvent;
+import org.osgi.framework.ServiceListener;
 import org.osgi.framework.ServiceReference;
 import org.osgi.framework.ServiceRegistration;
 
@@ -170,6 +173,33 @@ public class SecurityProviderRegistrationTest extends AbstractSecurityTest {
 
         service = context.getService(SecurityProvider.class);
         assertNotNull(service);
+    }
+
+    @Test
+    public void testRequiredActionProviderRemovedDuringRegistration() throws Exception {
+        String serviceId = "actionProvider";
+        ServiceReference<?> reference = mock(ServiceReference.class);
+        when(reference.getProperty(SERVICE_PID)).thenReturn(serviceId);
+        AuthorizableActionProvider actionProvider = mock(AuthorizableActionProvider.class);
+
+        BundleContext bundleContext = context.bundleContext();
+        registration.activate(bundleContext, configWithRequiredServiceIds(serviceId));
+
+        ServiceListener listener = event -> {
+            if (event.getType() == ServiceEvent.REGISTERED) {
+                // The registration callback runs before Oak receives the registration handle.
+                registration.unbindAuthorizableActionProvider(reference, actionProvider);
+            }
+        };
+        bundleContext.addServiceListener(listener, "(objectClass=" + SecurityProvider.class.getName() + ")");
+        try {
+            registration.bindAuthorizableActionProvider(reference, actionProvider);
+            assertNull("SecurityProvider remained registered without the required service",
+                    context.getService(SecurityProvider.class));
+        } finally {
+            bundleContext.removeServiceListener(listener);
+            registration.deactivate();
+        }
     }
 
     @Test
