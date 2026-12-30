@@ -58,7 +58,7 @@ public class RDBTestPropSupplier {
 
     public static final RDBTestPropSupplier DERBY = new RDBTestPropSupplier(RDBDERBYURL, RDBDERBYUSER, RDBDERBYPASSWD);
 
-    // Use synchronous writes in the default H2 fixture to avoid h2database/h2database#4048.
+    // TODO Remove this workaround with H2 2.5.250+ (https://github.com/h2database/h2database/issues/4048).
     private static final SystemPropertySupplier<String> RDBH2URL = SystemPropertySupplier.create(url("h2"),
             "jdbc:h2:file:./target/h2-ds-test;WRITE_DELAY=0");
     private static final SystemPropertySupplier<String> RDBH2USER = SystemPropertySupplier.create(username("h2"), "sa");
