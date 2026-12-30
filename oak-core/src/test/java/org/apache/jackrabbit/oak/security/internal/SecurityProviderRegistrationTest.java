@@ -191,13 +191,20 @@ public class SecurityProviderRegistrationTest extends AbstractSecurityTest {
                 registration.unbindAuthorizableActionProvider(reference, actionProvider);
             }
         };
-        bundleContext.addServiceListener(listener, "(objectClass=" + SecurityProvider.class.getName() + ")");
         try {
+            bundleContext.addServiceListener(listener, "(objectClass=" + SecurityProvider.class.getName() + ")");
+            try {
+                registration.bindAuthorizableActionProvider(reference, actionProvider);
+                assertNull("SecurityProvider remained registered without the required service",
+                        context.getService(SecurityProvider.class));
+            } finally {
+                bundleContext.removeServiceListener(listener);
+            }
+
             registration.bindAuthorizableActionProvider(reference, actionProvider);
-            assertNull("SecurityProvider remained registered without the required service",
+            assertNotNull("SecurityProvider did not register again after the required service returned",
                     context.getService(SecurityProvider.class));
         } finally {
-            bundleContext.removeServiceListener(listener);
             registration.deactivate();
         }
     }
