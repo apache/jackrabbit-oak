@@ -206,12 +206,15 @@ public class DataStoreUtilsTest {
     }
 
     private Set<String> getLogMessages(ListAppender<ILoggingEvent> logAppender) {
-        return Optional.ofNullable(logAppender.list)
-                .orElse(Collections.emptyList())
-                .stream()
-                .map(ILoggingEvent::getFormattedMessage)
-                .filter(StringUtils::isNotBlank)
-                .collect(Collectors.toSet());
+        // other threads (e.g. the Azurite container log stream) append while holding the appender lock
+        synchronized (logAppender) {
+            return Optional.ofNullable(logAppender.list)
+                    .orElse(Collections.emptyList())
+                    .stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .filter(StringUtils::isNotBlank)
+                    .collect(Collectors.toSet());
+        }
     }
 
     @NotNull
