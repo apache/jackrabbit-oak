@@ -262,14 +262,21 @@ public class ExternalLoginModule extends AbstractLoginModule {
                 return false;
             }
             
-            externalUser = getExternalUser(preAuthLogin, creds);
-            if (externalUser != null) {
-                log.debug("IDP {} returned valid user {}", idp.getName(), externalUser);
+            ExternalUser resolvedUser = getExternalUser(preAuthLogin, creds);
+            if (resolvedUser != null) {
+                String resolvedUserId = resolvedUser.getId();
+                log.debug("IDP {} returned valid user {}", idp.getName(), resolvedUser);
+                // Check ownership only. A resolved alias still needs to complete login.
+                if (!Objects.equals(userId, resolvedUserId)
+                        && ignore(getSyncedIdentity(resolvedUserId, userManager), null)) {
+                    clearState();
+                    return false;
+                }
 
-                updateSharedState(creds, externalUser);
-                syncUser(externalUser, userManager);
-
-                // login successful -> remember credentials for commit/logout
+                // Keep commit() from seeing the resolved user if synchronization fails.
+                syncUser(resolvedUser, userManager);
+                updateSharedState(creds, resolvedUser);
+                externalUser = resolvedUser;
                 credentials = creds;
                 return true;
             } else {
@@ -405,7 +412,7 @@ public class ExternalLoginModule extends AbstractLoginModule {
     }
 
     /**
-     * Initiates synchronization of the external user.
+     * Synchronizes the external user. A foreign sync result fails before any changes are committed.
      * @param user the external user
      * @throws SyncException if an error occurs
      */
@@ -421,6 +428,9 @@ public class ExternalLoginModule extends AbstractLoginModule {
                 DebugTimer timer = new DebugTimer();
                 SyncResult syncResult =  context.sync(user);
                 timer.mark("sync");
+                if (syncResult.getStatus() == SyncResult.Status.FOREIGN) {
+                    throw new SyncException("Cannot authenticate a foreign identity");
+                }
                 if (root.hasPendingChanges()) {
                     root.commit();
                     timer.mark("commit");

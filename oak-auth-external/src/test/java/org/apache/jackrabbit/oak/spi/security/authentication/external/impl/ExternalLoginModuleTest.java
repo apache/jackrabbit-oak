@@ -36,13 +36,18 @@ import org.apache.jackrabbit.oak.spi.security.authentication.callback.Credential
 import org.apache.jackrabbit.oak.spi.security.authentication.callback.RepositoryCallback;
 import org.apache.jackrabbit.oak.spi.security.authentication.callback.WhiteboardCallback;
 import org.apache.jackrabbit.oak.spi.security.authentication.credentials.CredentialsSupport;
+import org.apache.jackrabbit.oak.spi.security.authentication.external.ExternalIdentity;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.ExternalIdentityProvider;
+import org.apache.jackrabbit.oak.spi.security.authentication.external.ExternalIdentityRef;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.ExternalIdentityProviderManager;
+import org.apache.jackrabbit.oak.spi.security.authentication.external.SyncContext;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.SyncException;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.SyncHandler;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.SyncManager;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.SyncResult;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.TestIdentityProvider;
+import org.apache.jackrabbit.oak.spi.security.authentication.external.basic.DefaultSyncResultImpl;
+import org.apache.jackrabbit.oak.spi.security.authentication.external.basic.DefaultSyncedIdentity;
 import org.apache.jackrabbit.oak.spi.security.authentication.external.impl.monitor.ExternalIdentityMonitor;
 import org.apache.jackrabbit.oak.spi.security.principal.EmptyPrincipalProvider;
 import org.apache.jackrabbit.oak.spi.security.principal.PrincipalConfiguration;
@@ -86,6 +91,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -772,6 +778,105 @@ public class ExternalLoginModuleTest extends AbstractSecurityTest {
         verify(externalIdentityMonitor).doneSyncExternalIdentity(anyLong(), any(SyncResult.class), anyInt());
         verify(monitor).principalsCollected(anyLong(), anyInt());
         verifyNoMoreInteractions(externalIdentityMonitor, monitor);
+    }
+
+    /** A provider-resolved local account must be rejected before synchronization. */
+    @Test
+    public void testRejectsResolvedLocalIdentityBeforeSync() throws Exception {
+        Credentials credentials = new SimpleCredentials("external-alias", new char[0]);
+        ExternalIdentityProvider idp = mock(ExternalIdentityProvider.class);
+        when(idp.authenticate(credentials)).thenReturn(new TestIdentityProvider().getUser(ID_TEST_USER));
+
+        SyncHandler handler = mock(SyncHandler.class);
+        when(handler.findIdentity(any(UserManager.class), eq(ID_TEST_USER)))
+                .thenReturn(new DefaultSyncedIdentity(ID_TEST_USER, null, false, -1));
+        when(handler.createContext(any(), any(), any()))
+                .thenThrow(new AssertionError("A rejected identity must not be synchronized"));
+        configureExternalServices(idp, handler);
+
+        Map<String, Object> sharedState = new HashMap<>();
+        CallbackHandler cbh = createCallbackHandler(wb, getContentRepository(), getSecurityProvider(), credentials);
+        loginModule.initialize(new Subject(), cbh, sharedState,
+                of(PARAM_IDP_NAME, DEFAULT_IDP_NAME, PARAM_SYNC_HANDLER_NAME, "syncHandler"));
+        try {
+            assertFalse(loginModule.login());
+            assertFalse(loginModule.commit());
+            assertTrue(sharedState.isEmpty());
+        } finally {
+            loginModule.abort();
+        }
+    }
+
+    /** A provider-resolved account owned by another IDP must be rejected before synchronization. */
+    @Test
+    public void testRejectsResolvedForeignIdpIdentityBeforeSync() throws Exception {
+        Credentials credentials = new SimpleCredentials("external-alias", new char[0]);
+        ExternalIdentityProvider idp = mock(ExternalIdentityProvider.class);
+        when(idp.getName()).thenReturn(DEFAULT_IDP_NAME);
+        when(idp.authenticate(credentials)).thenReturn(new TestIdentityProvider().getUser(ID_TEST_USER));
+
+        SyncHandler handler = mock(SyncHandler.class);
+        when(handler.findIdentity(any(UserManager.class), eq(ID_TEST_USER)))
+                .thenReturn(new DefaultSyncedIdentity(ID_TEST_USER, new ExternalIdentityRef(ID_TEST_USER, "other-idp"), false, -1));
+        when(handler.createContext(any(), any(), any()))
+                .thenThrow(new AssertionError("A rejected identity must not be synchronized"));
+        configureExternalServices(idp, handler);
+
+        Map<String, Object> sharedState = new HashMap<>();
+        CallbackHandler cbh = createCallbackHandler(wb, getContentRepository(), getSecurityProvider(), credentials);
+        loginModule.initialize(new Subject(), cbh, sharedState,
+                of(PARAM_IDP_NAME, DEFAULT_IDP_NAME, PARAM_SYNC_HANDLER_NAME, "syncHandler"));
+        try {
+            assertFalse(loginModule.login());
+            assertFalse(loginModule.commit());
+            assertTrue(sharedState.isEmpty());
+        } finally {
+            loginModule.abort();
+        }
+    }
+
+    /** A foreign sync result must leave repository and JAAS state untouched. */
+    @Test
+    public void testRejectsForeignSyncResultBeforeCommit() throws Exception {
+        SyncContext context = mock(SyncContext.class);
+        when(context.sync(any(ExternalIdentity.class)))
+                .thenReturn(new DefaultSyncResultImpl(null, SyncResult.Status.FOREIGN));
+        SyncHandler handler = mock(SyncHandler.class);
+        when(handler.createContext(any(), any(), any())).thenReturn(context);
+        configureExternalServices(new TestIdentityProvider(), handler);
+
+        ContentRepository repository = spy(getContentRepository());
+        ContentSession session = spy(adminSession);
+        Root pendingRoot = spy(root);
+        when(pendingRoot.hasPendingChanges()).thenReturn(true);
+        when(session.getLatestRoot()).thenReturn(pendingRoot);
+        doReturn(session).when(repository).login(null, null);
+
+        Subject subject = new Subject();
+        Map<String, Object> sharedState = new HashMap<>();
+        Credentials credentials = new SimpleCredentials(ID_TEST_USER, new char[0]);
+        CallbackHandler cbh = createCallbackHandler(wb, repository, getSecurityProvider(), credentials);
+        loginModule.initialize(subject, cbh, sharedState,
+                of(PARAM_IDP_NAME, DEFAULT_IDP_NAME, PARAM_SYNC_HANDLER_NAME, "syncHandler"));
+        try {
+            verifySyncException(assertThrows(LoginException.class, loginModule::login));
+            verify(context).close();
+            verify(pendingRoot, never()).commit();
+            assertFalse(loginModule.commit());
+            assertTrue(subject.getPrincipals().isEmpty());
+            assertTrue(subject.getPublicCredentials().isEmpty());
+            assertTrue(sharedState.isEmpty());
+        } finally {
+            loginModule.abort();
+        }
+    }
+
+    /** Makes the configured test services available during module initialization. */
+    private void configureExternalServices(ExternalIdentityProvider idp, SyncHandler handler) {
+        when(extIPMgr.getProvider(DEFAULT_IDP_NAME)).thenReturn(idp);
+        when(syncManager.getSyncHandler("syncHandler")).thenReturn(handler);
+        loginModule.setIdpManager(extIPMgr);
+        loginModule.setSyncManager(syncManager);
     }
     
     @Test
