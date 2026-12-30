@@ -1,4 +1,4 @@
-Release Notes -- Apache Jackrabbit Oak -- Version 2.8.0
+Release Notes -- Apache Jackrabbit Oak -- Version 2.10.0
 
 Introduction
 ------------
@@ -7,7 +7,7 @@ Jackrabbit Oak is a scalable, high-performance hierarchical content
 repository designed for use as the foundation of modern world-class
 web sites and other demanding content applications.
 
-Apache Jackrabbit Oak 2.8.0 is an incremental feature release based
+Apache Jackrabbit Oak 2.10.0 is an incremental feature release based
 on and compatible with earlier stable Jackrabbit Oak 1.x
 releases. This release is considered stable and targeted for
 production use.
@@ -15,97 +15,126 @@ production use.
 The Oak effort is a part of the Apache Jackrabbit project.
 Apache Jackrabbit is a project of the Apache Software Foundation.
 
-Changes in Oak 2.8.0
---------------------
+Changes in Oak 2.10.0
+---------------------
 
 ** Sub-task
-    * [OAK-12249] - Don't create empty ES indices
+    * [OAK-12162] - Final cleanup — decouple AbstractCacheStats from Guava
 
 ** Bug
-    * [OAK-12341] - Thread Contention authentication.external.impl.principal.SyncConfigTracker
-    * [OAK-12344] - ORDER BY: Lucene, Elastic and Oak's query engine sort missing and invalid values differently
-    * [OAK-12364] -  XPath queries fail to parse when path names contain invalid XML characters
-    * [OAK-12365] - [oak-search] FulltextIndexEditor does not delete a document when a node's last indexed property is removed
-    * [OAK-12380] - The export-package manifest header of oak-search-elastic contains a class name.
-    * [OAK-12396] - Fix countDirectChildren depth
-    * [OAK-12398] - Move CacheMaintenanceExecutor to an internal package to avoid split package issue
-    * [OAK-12400] - Online revision cleanup can delete referenced segments on a store not written in compaction order (e.g. a promoted cold standby)
-    * [OAK-12401] - ISCHILDNODE cost estimation for Lucene/Elastic property indexes is too high
+    * [OAK-12357] -  CheckpointCompactor: concurrent checkpoints make compaction retry cycles re-traverse the whole repository
     * [OAK-12404] - CompactionWriter.flush() persists partial writer before target writer
-    * [OAK-12408] - Standalone cleanup() never journals gc.log leading to SNFE on cold standby / backup
-    * [OAK-12415] - oak-search-elastic: retry per-item bulk update version conflicts instead of dropping them
-    * [OAK-12421] - ForkJoinUtilsTest can be flaky
-    * [OAK-12439] - Restart reconfigured oak-run logging contexts to stop orphaned scanners
-    * [OAK-12442] - Isolate the conditional-path query test from built-in index counters
-    * [OAK-12444] - Fix reference-retention timing in DataStoreCommandTest
-    * [OAK-12445] - AzureDataStoreRegistrar ignores staging and minimum record length settings
-    * [OAK-12450] - Concurrency and memory-retention issues in ThreadSpecificSegmentBufferWriterPool
-    * [OAK-12457] - Oak-run check wrongly reports "No good revision found" when the corrupt path doesn't exist in older revisions
-
-** Epic
-    * [OAK-12346] - Oak should compile & test on Java 26
-
-** New Feature
-    * [OAK-12372] - Lucene indexing fails when a property with more than 8191 characters is used for facets."
+    * [OAK-12449] - SegmentPreloader leaks in-progress entries for tasks dropped when the dispatch queue is full
+    * [OAK-12465] - New Guava dependencies in oak/query
+    * [OAK-12468] - blob-cloud-azure: Mismatch of embedded versions of azure-core-http and  reactor-netty  
+    * [OAK-12469] - Changing an osgi config can cause traversal even if index is present
+    * [OAK-12487] - S3 accelerated presigned URLs use an unsupported regional endpoint
+    * [OAK-12490] - Update lz4-java to 1.11.4
+    * [OAK-12491] - Indexing don't pick content updates for index updates using function
+    * [OAK-12503] - oak should support both slf4j 1.7 and 2.0 versions
+    * [OAK-12513] - Make IncrementalStoreTest independent of background write timing
+    * [OAK-12514] - Duplicate project.build.outputTimestamp in oak-parent/pom.xml
+    * [OAK-12531] - Full GC commit-root cleanup loses cross-cluster child visibility
+    * [OAK-12532] - Revision GC never completes on MongoDB: MongoVersionGCSupport.identifyGarbage is exponential in number of sweep revisions
+    * [OAK-12533] - Missing binary references (.brf) of segment archives are lost by data store GC, compaction cleanup and SegmentStoreMigrator
+    * [OAK-12539] - Elastic: hybrid query returns no results if the vector space is not in the index mapping
+    * [OAK-12550] - UserMonitorImpl.doneGetMembers check for declared-only is not correct
+    * [OAK-12552] - Propagate interrupted segment reads instead of reporting missing segments
+    * [OAK-12556] - Flaky Test: DataStoreBlobStoreStatsTest
+    * [OAK-12557] - Child nodes may become invisible to other cluster nodes after a split of the parent, FullGC deletes them as orphans
+    * [OAK-12558] - Avoid exponential polling in nested oak-commons concatenation APIs
+    * [OAK-12559] - UserValidator should call validateAuthorizable() on node changes 
+    * [OAK-12563] - Keep Elasticsearch request gzip opt-in for bulk indexing
+    * [OAK-12570] - Content-Disposition filename fallback contains NUL for supplementary characters
+    * [OAK-12575] - LocalCache startup scan changes live LRU order and makes testAutoPurge flaky
+    * [OAK-12582] - Validate blob identifiers in FileDataStore and Standby Blob Reader
+    * [OAK-12584] - Fix flaky RecordCacheTest.weightConvergesAfterAsyncEviction
+    * [OAK-12590] - Lucene 9 node-name facets omit readable nodes when property reads are denied
+    * [OAK-12592] - Validate account ownership during external login
+    * [OAK-12593] - S3DataStore.getAllIdentifiers can miss IDs during async upload handoff
+    * [OAK-12605] - Consistent handling of hidden paths in Root.move and invalid namespace prefixes
+    * [OAK-12609] - Fix flaky Lucene 9 concurrent prefetch test
+    * [OAK-12612] - Restore Commit Check with an allowlisted action revision
 
 ** Improvement
-    * [OAK-10339] - Migrate to SLF4J 2.x
-    * [OAK-12100] - Queries with nodeName don't run efficiently (estimated cost is too high)
-    * [OAK-12173] - Query traverses even with correct index, at startup
-    * [OAK-12307] - Indexing a disabled index without async leads to a sync index
-    * [OAK-12353] - oak-search-elastic: improve elastic dynamicBoost persistence
-    * [OAK-12378] - PropertyTemplate.compareTo() allocates a new Comparator chain on every call, dominating GC pressure during full compaction
-    * [OAK-12381] - Reduce required Elasticsearch API key permissions
-    * [OAK-12393] - Update MySql JDBC driver version to com.mysql:mysql-connector-j:9.3.0 in profile rdb-mysql
-    * [OAK-12394] - Async indexing LAST_INDEXED_TIME metric reports 0 for failing/stuck lanes and after restart, hiding stale lanes from alerts
-    * [OAK-12402] - Add primitive overloads to Validate.checkArgument
-    * [OAK-12405] - MapEntry.compareTo() allocates a new Comparator chain on every call, adding GC pressure during segment map writes
-    * [OAK-12406] - "if" and "exists" functions for sparse function-based indexing
-    * [OAK-12411] - Avoid allocation and cache hash code in Template.hashCode()
-    * [OAK-12412] - Cache RecordType.values() in ImmutableRecordNumbers and MutableRecordNumbers
-    * [OAK-12413] - Pre-size predictable ArrayList allocations in the compaction write path
-    * [OAK-12414] - Simplify and pre-size list-record bucket construction in DefaultSegmentWriter
-    * [OAK-12416] - Avoid per-write CacheAccessTracker/CounterStats allocation overhead
-    * [OAK-12417] - Avoid UUID allocation and add O(1) index for in-archive segment lookup
-    * [OAK-12418] - Log segment compaction node rate
-    * [OAK-12419] - Log per-phase timing in TarFiles.init() and cleanup()
-    * [OAK-12429] - Simplified index mgmt: support updating more properties
-    * [OAK-12441] - Simplified index mgmt: support multiple json and external files
-    * [OAK-12451] - Add single-level fast path to ListRecord.getEntry
+    * [OAK-12089] - Upgrade Lucene to a more recent version
+    * [OAK-12270] - Warning about "Fulltext query without index for filter" is logged by mistake
+    * [OAK-12370] - Detect queries that use a "/" in front of columns
+    * [OAK-12403] - oak-search-elastic: better handling of parse_exception
+    * [OAK-12456] - Template.getPropertyTemplate(String) uses a linear scan; use binary search on the hash-sorted properties
+    * [OAK-12458] - Audit trail for index definition changes
+    * [OAK-12466] - Oak-run indexing can miss entries with mongoParallelDump enabled
+    * [OAK-12470] - Review and align embedded Azure/Reactor dependencies in oak-segment-azure
+    * [OAK-12471] - Allow multiple paths on oak-run revisions command
+    * [OAK-12476] - Prefer IMDSv2 and log credential fallback in the S3 DataStore
+    * [OAK-12481] - Align MongoDB server requirements with supported Java drivers
+    * [OAK-12486] - Deprecate oak-commons Buffer and replace internal uses with ByteBuffer
+    * [OAK-12489] - Query Optimizer
+    * [OAK-12493] - Simplified index management: Explicitly injected diff.index reorders aggregation rules
+    * [OAK-12494] - Index usage of NAME()='' (with empty value)
+    * [OAK-12504] - ChildOrderConflictHandler looks up every child when merging a child-order conflict
+    * [OAK-12505] - Async indexing LAST_INDEXED_TIME metric is stuck at its startup value on non-leader cluster members
+    * [OAK-12510] - Mark org.apache.jackrabbit.oak.segment.remote.persistentcache as @Internal
+    * [OAK-12527] - SegmentTarReader cannot distinguish a missing from a corrupt binary references entry
+    * [OAK-12534] - Simplified index management: do not create indexes of type 'disabled', and diff.index is sometimes ignored
+    * [OAK-12540] - Upgrade WireMock to 3.13.2 and exclude its HttpClient dependency
+    * [OAK-12544] - Simplified index mgmt: support jcr:data with string properties
+    * [OAK-12547] - Trying to read multi-valued binaries as a string
+    * [OAK-12549] - New "semantic" setting for Oak indexes
+    * [OAK-12553] - Cleanup old Facet code
+    * [OAK-12576] - Use LongAdder for SegmentCache hit statistics
+    * [OAK-12577] - SegmentCache: disable FT_OAK-12214 by default
+    * [OAK-12578] - SegmentCache: support enabling L1-to-L2 hit propagation via system property
+    * [OAK-12580] - SegmentCache: count only automatic removals as evictions
+    * [OAK-12585] - Excessive heap retention in Segment Tar commit stats
+    * [OAK-12598] - Be able to add Node with given UUID
 
 ** Test
-    * [OAK-12440] - Isolate relative property query tests across parallel fixtures
+    * [OAK-12610] - Flaky DataStoreUtilsTest: ConcurrentModificationException while reading captured log events
+
+** Wish
+    * [OAK-12495] - Monitor admin user operations
 
 ** Task
-    * [OAK-11340] - Update logback core to 1.5.x
-    * [OAK-12183] - Upgrade (shaded) Guava to 33.6.0
-    * [OAK-12291] - oak-pojosr: update org.apache.sling.commons.logservice
-    * [OAK-12301] - Remove FT_THROTTLING_OAK-9909 and remove "enabled" code path
-    * [OAK-12305] - Update OSGi-related dependencies of oak-pojosr
-    * [OAK-12310] - oak-search-elastic exports packages without package-info
-    * [OAK-12319] - Update commons-io dependency to 2.22.0
-    * [OAK-12352] - Add /oak:index/diff.index/diff.json to status-oak-index-defn
-    * [OAK-12354] - Use contemporary crypto algorithms for testing in oak-auth-ldap
-    * [OAK-12355] - Groovy 3.0.25 doesn't support Java 26
-    * [OAK-12366] - Bump elasticsearch version to 9.5
-    * [OAK-12376] - update mongodb-driver-sync version to 5.4.0
-    * [OAK-12377] - bump aws sdk to 2.37.5
-    * [OAK-12379] - Oak should log where a session was closed
-    * [OAK-12384] - Update commons-codec dependency to 1.22.1
-    * [OAK-12386] - bump junit to 4.13.2
-    * [OAK-12387] - bump org.jetbrains.annotations to 26.1.0
+    * [OAK-12022] - Update Pax Exam to 4.14.0 and Sling Testing PaxExam to 4.1.2
+    * [OAK-12172] - Remove upgrade functionality from oak-upgrade
     * [OAK-12388] - bump junit-jupiter-bom to 5.14.4
-    * [OAK-12389] - Update Easymock dependency to 5.7.0
-    * [OAK-12391] - update Tomcat dependency to 9.0.121
-    * [OAK-12407] - Bump elasticsearch version to 9.5.4
-    * [OAK-12409] - Bump netty versions to 4.1.139.Final
-    * [OAK-12410] - Create a Workaround for COLLECTIONS-900 in IteratorUtils
-    * [OAK-12423] - Update jacoco plugin to 0.8.15
-    * [OAK-12424] - oak-search: do not use Tika method removed in 3.x (ParseContext().getDocumentBuilder())
-    * [OAK-12428] - Downgrade jackson-databind dependency to 2.21.x (latest LTS)
-    * [OAK-12433] - Update commons-lang3 dependency to 3.21.0
-    * [OAK-12443] - Update Oak trunk to Jackrabbit 2.22.5
-    * [OAK-12447] - Remove FT_CLASSIC_MOVE_OAK-10147
+    * [OAK-12397] - Enforce test coverage (unit tests)
+    * [OAK-12436] - Support per-cache Caffeine maintenance mode
+    * [OAK-12438] - Scope Segment Tar Caffeine maintenance overrides to its caches
+    * [OAK-12455] - Oak-run check: add --continue-on-error to report all inconsistent paths in one run
+    * [OAK-12467] - oak-search-elastic: remove inference experimental support
+    * [OAK-12472] - bump aws sdk to 2.38.9
+    * [OAK-12473] - Update commons-codec dependency to 1.23.0
+    * [OAK-12474] - Upgrade assertj-core to 3.27.7
+    * [OAK-12475] - Upgrade mockito-core to 5.24.0
+    * [OAK-12478] - update mongodb-driver-sync version to 5.5.2
+    * [OAK-12479] - bump fasterxml jackson dependency to 2.21.8 (latest LTS)
+    * [OAK-12482] - Github CI failing due to Docker not coming up for MongoDB
+    * [OAK-12488] - S3Mock endpoint assumes Docker is reachable on JVM loopback
+    * [OAK-12501] - Improve diagnostics when MongoDB test connection can not be obtained
+    * [OAK-12507] - Upgrade (shaded) Guava to 33.7.2
+    * [OAK-12508] - Update Guava (embedded) dependencies in *azure bundles to 33.7.2
+    * [OAK-12509] - Index tag option rejects tag values containing  -  or  . , unlike index names
+    * [OAK-12511] - Bump elasticsearch version to 9.5.6
+    * [OAK-12512] - update gson dependencies to 2.15.0
+    * [OAK-12515] - Remove Kotlin/Scala OSGi config(s)
+    * [OAK-12517] - oak-store-document: update org.quartz-scheduler dependency to 2.5.2
+    * [OAK-12522] - Bump netty versions to 4.1.141.Final
+    * [OAK-12523] - Add Docker-free coverage for the S3 async HTTP transport
+    * [OAK-12524] - Align transitive Netty dependencies and enforce consistent versions
+    * [OAK-12528] - cleanup oak-blob-cloud imports after move of org.apache.jackrabbit.core.data
+    * [OAK-12530] - update Tomcat webserver dependency to 9.0.123
+    * [OAK-12535] - Bump awaitility to 4.3.0
+    * [OAK-12536] - oak-run server: update Jetty to 9.4.58.v20250814
+    * [OAK-12555] - Improve diagnostics in testcontainer rules
+    * [OAK-12562] - Bump elasticsearch version to 9.5.7
+    * [OAK-12569] - bump junit-jupiter-bom to 5.14.5
+    * [OAK-12571] - Update commons-lang3 dependency to 3.22.0
+    * [OAK-12597] - Upgrade mockito-core to 5.25.0
+    * [OAK-12599] - bump fasterxml jackson dependency to 2.21.9 (latest LTS)
+    * [OAK-12600] - Bump netty versions to 4.1.142.Final
+
 
 In addition to the above-mentioned changes, this release contains all
 changes up to the previous release.
