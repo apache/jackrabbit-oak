@@ -38,7 +38,7 @@ pipeline {
         stage('Build') {
             steps {
                 sh 'mvn --version'
-                // Keep building after test failures so JUnit can mark the run unstable.
+                // Keep building after test failures so Jenkins can publish all test reports.
                 sh '''
                     mvn -B clean install -Ppedantic,integrationTesting \
                         -Dmongo.port=99999 -Dcheckstyle.skip=true \
@@ -51,8 +51,15 @@ pipeline {
 
     post {
         always {
-            junit testResults: '**/target/surefire-reports/TEST-*.xml, **/target/failsafe-reports/TEST-*.xml',
-                  allowEmptyResults: true
+            script {
+                def results = junit(
+                    testResults: '**/target/surefire-reports/TEST-*.xml, **/target/failsafe-reports/TEST-*.xml',
+                    allowEmptyResults: true
+                )
+                if (results.failCount > 0) {
+                    currentBuild.result = 'FAILURE'
+                }
+            }
         }
     }
 }
