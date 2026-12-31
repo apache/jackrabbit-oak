@@ -38,10 +38,12 @@ pipeline {
         stage('Build') {
             steps {
                 sh 'mvn --version'
+                // Keep building after test failures so JUnit can mark the run unstable.
                 sh '''
                     mvn -B clean install -Ppedantic,integrationTesting \
                         -Dmongo.port=99999 -Dcheckstyle.skip=true \
-                        -Dfindbugs.skip=true -DtrimStackTrace=false
+                        -Dfindbugs.skip=true -DtrimStackTrace=false \
+                        -Dmaven.test.failure.ignore=true
                 '''
             }
         }
