@@ -30,10 +30,12 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class PersistentDiskCacheCounterTest {
@@ -138,6 +140,30 @@ public class PersistentDiskCacheCounterTest {
 
         assertEquals("elementCount should be 0 after eviction", 0, cache.getCacheStats().getElementCount());
         assertEquals("currentWeight should be 0 after eviction", 0, cache.getCacheStats().estimateCurrentWeight());
+    }
+
+    @Test
+    public void testCleanupWithRecentAndStaleTemporaryFiles() throws Exception {
+        Path cacheFolder = temporaryFolder.newFolder().toPath();
+        Path staleTemp = Files.createFile(cacheFolder.resolve("stale" + PersistentDiskCache.TEMP_FILE_SUFFIX));
+        Path recentTemp = Files.write(cacheFolder.resolve("recent" + PersistentDiskCache.TEMP_FILE_SUFFIX), new byte[]{1});
+        Path segment = Files.write(cacheFolder.resolve(UUID.randomUUID().toString()), new byte[]{2});
+
+        // Cleanup visits both temporary files before evicting the completed segment.
+        long now = System.currentTimeMillis();
+        Files.setAttribute(staleTemp, "basic:lastAccessTime", FileTime.fromMillis(now - TimeUnit.DAYS.toMillis(1)));
+        Files.setAttribute(recentTemp, "basic:lastAccessTime", FileTime.fromMillis(now - TimeUnit.MINUTES.toMillis(5)));
+        Files.setAttribute(segment, "basic:lastAccessTime", FileTime.fromMillis(now));
+
+        cache = new PersistentDiskCache(cacheFolder.toFile(), 0, new DiskCacheIOMonitor(StatisticsProvider.NOOP),
+                TimeUnit.HOURS.toMillis(1));
+        cache.cleanUp();
+
+        assertTrue("Cleanup should protect the recent temporary file", Files.exists(recentTemp));
+        assertTrue("Cleanup should leave the empty temporary file alone", Files.exists(staleTemp));
+        assertFalse("Cleanup should evict the completed segment", Files.exists(segment));
+        assertEquals(0, cache.getCacheStats().getElementCount());
+        assertEquals(0, cache.getCacheStats().estimateCurrentWeight());
     }
 
     @Test
