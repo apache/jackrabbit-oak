@@ -360,9 +360,9 @@ public class IndexUpdate implements Editor, PathSource {
         }
         preflight.processCommit(before, after, rootState.commitInfo);
         boolean expanded = false;
-        for (String path : changed) {
+        for (String changedPath : changed) {
             NodeBuilder parentBuilder = builder;
-            for (String element : PathUtils.elements(path)) {
+            for (String element : PathUtils.elements(changedPath)) {
                 parentBuilder = parentBuilder.getChildNode(element);
             }
             if (!parentBuilder.exists() || !parentBuilder.hasChildNode(INDEX_DEFINITIONS_NAME)) {
@@ -371,7 +371,7 @@ public class IndexUpdate implements Editor, PathSource {
             NodeBuilder definitions = parentBuilder.getChildNode(INDEX_DEFINITIONS_NAME);
             if (shouldApplyDiffIndex(definitions)) {
                 NodeState previous = definitions.getNodeState();
-                applyDiffIndexChanges(path, definitions);
+                applyDiffIndexChanges(changedPath, definitions);
                 if (!previous.equals(definitions.getNodeState())) {
                     expanded = true;
                 }
@@ -852,10 +852,10 @@ public class IndexUpdate implements Editor, PathSource {
             this.progressReporter = new IndexingProgressReporter(updateCallback, traversalCallback);
             if (!isAsync() && commitInfo != null) {
                 Object cc = commitInfo.getInfo().get(CommitContext.NAME);
-                if (cc instanceof CommitContext) {
-                    Object preflight = ((CommitContext) cc).get(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT);
-                    if (preflight instanceof CommitHook) {
-                        this.indexAuthPreflight = (CommitHook) preflight;
+                if (cc instanceof CommitContext commitContext) {
+                    Object preflight = commitContext.get(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT);
+                    if (preflight instanceof CommitHook commitHook) {
+                        this.indexAuthPreflight = commitHook;
                     }
                 }
             }

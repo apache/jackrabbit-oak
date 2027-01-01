@@ -532,7 +532,7 @@ public class IndexUpdateTest {
             order.add("preflight");
             return a;
         });
-        IndexEditorProvider recording = (type, definition, root, callback) -> {
+        IndexEditorProvider recording = (type, definition, indexRoot, callback) -> {
             order.add("getIndexEditor");
             return null;
         };
@@ -567,7 +567,7 @@ public class IndexUpdateTest {
             order.add("preflight");
             return a;
         });
-        IndexEditorProvider recording = (type, definition, root, callback) -> {
+        IndexEditorProvider recording = (type, definition, indexRoot, callback) -> {
             if ("nestedType".equals(type)) {
                 order.add("getIndexEditor");
             }
@@ -616,7 +616,7 @@ public class IndexUpdateTest {
             order.add("preflight");
             return a;
         });
-        IndexEditorProvider recording = (type, definition, root, callback) -> {
+        IndexEditorProvider recording = (type, definition, indexRoot, callback) -> {
             order.add("getIndexEditor:" + type);
             if (!"rootType".equals(type)) {
                 return null;
@@ -684,7 +684,7 @@ public class IndexUpdateTest {
             authorized.add(a);
             return a;
         });
-        IndexEditorProvider recording = (type, definition, root, callback) -> {
+        IndexEditorProvider recording = (type, definition, indexRoot, callback) -> {
             order.add("getIndexEditor:" + type);
             return null;
         };
@@ -719,7 +719,7 @@ public class IndexUpdateTest {
             authorized.add(a);
             return a;
         });
-        IndexEditorProvider recording = (type, definition, root, callback) -> {
+        IndexEditorProvider recording = (type, definition, indexRoot, callback) -> {
             order.add("getIndexEditor:" + type);
             return null;
         };
@@ -776,7 +776,7 @@ public class IndexUpdateTest {
         CommitInfo info = infoWithPreflight((b, a, i) -> {
             throw new CommitFailedException(CommitFailedException.ACCESS, 0, "denied");
         });
-        IndexEditorProvider recording = (type, definition, root, callback) -> {
+        IndexEditorProvider recording = (type, definition, indexRoot, callback) -> {
             editorRequested.set(true);
             return null;
         };

@@ -353,7 +353,7 @@ class MutableRoot implements Root, PermissionAware {
      */
     private NodeState registerIndexAuthPreflight(NodeState after, CommitInfo info, List<CommitHook> securityHooks) {
         Object cc = info.getInfo().get(CommitContext.NAME);
-        if (cc instanceof CommitContext) {
+        if (cc instanceof CommitContext commitContext) {
             final NodeState[] lastValidated = {null, null};
             CommitHook preflight = (b, a, i) -> {
                 if (!(b == lastValidated[0] && a == lastValidated[1])) {
@@ -370,7 +370,7 @@ class MutableRoot implements Root, PermissionAware {
                 }
                 return a;
             };
-            ((CommitContext) cc).set(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT, preflight);
+            commitContext.set(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT, preflight);
         }
         return after;
     }
@@ -380,8 +380,8 @@ class MutableRoot implements Root, PermissionAware {
      */
     static NodeState unregisterIndexAuthPreflight(NodeState before, NodeState after, CommitInfo info) {
         Object cc = info.getInfo().get(CommitContext.NAME);
-        if (cc instanceof CommitContext) {
-            ((CommitContext) cc).remove(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT);
+        if (cc instanceof CommitContext commitContext) {
+            commitContext.remove(ContentRepositoryImpl.INDEX_AUTH_PREFLIGHT);
         }
         return after;
     }

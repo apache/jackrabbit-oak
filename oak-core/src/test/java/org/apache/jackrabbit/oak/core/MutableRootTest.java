@@ -271,9 +271,8 @@ public class MutableRootTest {
                 return a;
             };
             DefaultWhiteboard wb = new DefaultWhiteboard();
-            ContentRepositoryImpl repo = new ContentRepositoryImpl(store, capture, "default", null, null,
-                    new OpenSecurityProvider(), null, wb);
-            try {
+            try (ContentRepositoryImpl repo = new ContentRepositoryImpl(store, capture, "default", null, null,
+                    new OpenSecurityProvider(), null, wb)) {
                 if (toggleState != null) {
                     List<FeatureToggle> toggles = WhiteboardUtils.getServices(wb, FeatureToggle.class);
                     assertEquals(1, toggles.size());
@@ -286,8 +285,6 @@ public class MutableRootTest {
                     r.getTree(PathUtils.ROOT_PATH).addChild("tgl" + System.nanoTime());
                     r.commit();
                 }
-            } finally {
-                repo.close();
             }
             assertTrue(WhiteboardUtils.getServices(wb, FeatureToggle.class).isEmpty());
             return seen[0] != null;

@@ -33,7 +33,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import javax.jcr.GuestCredentials;
@@ -285,7 +284,7 @@ public class CommitHookPermissionRejectionTest {
         try (Stream<Path> s = Files.walk(base)) {
             return s.filter(p -> !p.equals(base))
                     .map(p -> base.relativize(p) + (Files.isDirectory(p) ? "/" : ""))
-                    .sorted().collect(Collectors.toList());
+                    .sorted().toList();
         }
     }
 
@@ -661,7 +660,7 @@ public class CommitHookPermissionRejectionTest {
             r.commit();
         }
         AsyncIndexUpdate async = (AsyncIndexUpdate) WhiteboardUtils.getService(wb, Runnable.class,
-                (Predicate<Runnable>) input -> input instanceof AsyncIndexUpdate);
+                (Predicate<Runnable>) AsyncIndexUpdate.class::isInstance);
         assertNotNull(async);
         async.run();
         assertFalse(async.isFailing());
@@ -677,7 +676,7 @@ public class CommitHookPermissionRejectionTest {
         }
         int controlSync = queue.sync.size();
         assertEquals(List.of("/content/allowedDoc"), queue.added.subList(queuedBefore, queue.added.size()).stream()
-                .map(LuceneDoc::getDocPath).collect(Collectors.toList()));
+                .map(LuceneDoc::getDocPath).toList());
 
         try (ContentSession s = anonymous()) {
             Root r = s.getLatestRoot();
@@ -744,7 +743,7 @@ public class CommitHookPermissionRejectionTest {
 
     private void runAsync() {
         AsyncIndexUpdate async = (AsyncIndexUpdate) WhiteboardUtils.getService(wb, Runnable.class,
-                (Predicate<Runnable>) input -> input instanceof AsyncIndexUpdate);
+                (Predicate<Runnable>) AsyncIndexUpdate.class::isInstance);
         assertNotNull(async);
         async.run();
         assertFalse(async.isFailing());
