@@ -255,6 +255,15 @@ to the configured group width; each commit verifies its saved value; COMMIT_DIFF
 additionally compares revisions. Concurrent writers also request explicit diffs.
 Concurrent work includes every completed read/write, with an uneven final batch.
 
+With `.prefill=true` (default), each store first writes never-read entries of 110% of
+its node cache capacity and fails unless the cache evicted. The benchmark nodes are then
+written into a full cache and read until a pass has no node cache miss (at most 10
+passes). Caffeine skips hit bookkeeping (read buffer, frequency sketch) until a cache
+reaches half its capacity; without the prefill, a small working set measures only that
+fast path. If the benchmark nodes do not fit the node cache, the hit rate stays below
+100%. `.prefill=false` restores the previous behavior; it is sampled at class
+initialization.
+
 Each scenario first warms its own code for the configured interval in a disposable
 store, then builds a fresh store for measurement. Initial reads alone do not warm
 commit/diff code. `.operations` is a minimum operation count; the scenario continues

@@ -36,12 +36,17 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.benchmark.DocumentCacheBenchmark.Policy;
 import org.apache.jackrabbit.oak.cache.AbstractCacheStats;
+import org.apache.jackrabbit.oak.cache.EmpiricalWeigher;
+import org.apache.jackrabbit.oak.cache.api.Cache;
 import org.apache.jackrabbit.oak.cache.api.CacheStatsSnapshot;
 import org.apache.jackrabbit.oak.fixture.RepositoryFixture;
 import org.apache.jackrabbit.oak.plugins.document.Collection;
 import org.apache.jackrabbit.oak.plugins.document.Document;
+import org.apache.jackrabbit.oak.plugins.document.DocumentNodeState;
 import org.apache.jackrabbit.oak.plugins.document.DocumentNodeStore;
 import org.apache.jackrabbit.oak.plugins.document.DocumentNodeStoreBuilder;
+import org.apache.jackrabbit.oak.plugins.document.Path;
+import org.apache.jackrabbit.oak.plugins.document.PathRev;
 import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.plugins.document.persistentCache.CacheType;
 import org.apache.jackrabbit.oak.plugins.document.persistentCache.PersistentCache;
@@ -59,6 +64,13 @@ import org.apache.jackrabbit.oak.spi.state.NodeState;
 public final class DocumentCacheRepositoryBenchmark extends Benchmark {
     private static final int CHILDREN_PER_GROUP = positiveProperty("document.repository.childrenPerGroup", 100);
     private static final int GROUPS_PER_BUCKET = 100;
+    /**
+     * Overfills the node cache with never-read entries before the benchmark data is written, so every
+     * policy has evicted and runs its full bookkeeping. Caffeine skips hit recording below half capacity.
+     */
+    private static final boolean PREFILL = Boolean.parseBoolean(System.getProperty("document.repository.prefill", "true"));
+    private static final int PREFILL_PERCENT = 110;
+    private static final int MAX_READ_PASSES = 10;
     enum Scenario { POINT_READ, CHILDREN_SCAN, COMMIT_ONLY, COMMIT_DIFF, CONCURRENT_MIXED, CONCURRENT_WRITERS, REOPEN_READ }
 
     record Result(long operations, long reads, long writes, long documentFinds, long documentQueries, long elapsedNanos,
@@ -80,8 +92,8 @@ public final class DocumentCacheRepositoryBenchmark extends Benchmark {
         int warmupSeconds = nonNegativeProperty("document.repository.warmupSeconds", 20);
         Set<Scenario> scenarios = selectedScenarios();
         System.out.printf(Locale.ROOT, "%nDocumentCacheRepositoryBenchmark nodes=%d operations=%d cacheMB=%d"
-                + " childrenPerGroup=%d backgroundMillis=%d threads=%d persistent=%s durationSeconds=%d warmupSeconds=%d backend=MemoryDocumentStore%n",
-                nodes, operations, memoryMB, CHILDREN_PER_GROUP,
+                + " childrenPerGroup=%d prefill=%s backgroundMillis=%d threads=%d persistent=%s durationSeconds=%d warmupSeconds=%d backend=MemoryDocumentStore%n",
+                nodes, operations, memoryMB, CHILDREN_PER_GROUP, PREFILL,
                 nonNegativeProperty("document.repository.backgroundMillis", 1000),
                 cacheConfig.threads(), cacheConfig.persistent(), durationSeconds, warmupSeconds);
         System.out.println("Every eligible Document cache, including LOCAL_DIFF, uses the named policy.");
@@ -124,13 +136,14 @@ public final class DocumentCacheRepositoryBenchmark extends Benchmark {
             directory = persistent ? Files.createTempDirectory("oak-document-repository-benchmark-").toFile() : null;
             CountingDocumentStore documents = new CountingDocumentStore();
             store = createStore(policy, memoryMB, directory, documents, statistics);
+            prefillNodeCache(store, memoryMB);
             populate(store, nodes);
-            // Read every real value before timing; eviction and persistent writes can occur here.
-            for (int id = 0; id < nodes; id++) { read(store.getRoot(), id); }
+            readUntilResident(store, nodes);
             if (scenario == Scenario.REOPEN_READ) {
                 store.dispose();
                 store = null;
                 store = createStore(policy, memoryMB, directory, documents, statistics);
+                prefillNodeCache(store, memoryMB);
             }
             CacheStatsSnapshot before = store.getNodeCache().stats();
             long finds = documents.finds.get();
@@ -180,6 +193,45 @@ public final class DocumentCacheRepositoryBenchmark extends Benchmark {
             }
         }
         return builder.build();
+    }
+
+    /**
+     * Writes never-read entries of {@link #PREFILL_PERCENT} of the node cache capacity and checks that the cache evicted.
+     * @return the number of filler entries, or 0 when prefill is disabled
+     */
+    static long prefillNodeCache(DocumentNodeStore store, int memoryMB) {
+        if (!PREFILL) { return 0; }
+        long capacity = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
+                .memoryCacheSize(Math.multiplyExact((long) memoryMB, 1024 * 1024)).getNodeCacheSize();
+        Cache<PathRev, DocumentNodeState> cache = store.getNodeCache();
+        long evictions = cache.stats().evictionCount();
+        DocumentNodeState value = store.getRoot();
+        EmpiricalWeigher weigher = new EmpiricalWeigher();
+        long written = 0;
+        long filled = 0;
+        while (written < capacity / 100 * PREFILL_PERCENT) {
+            PathRev key = new PathRev(Path.fromString("/fill-" + filled++), value.getRootRevision());
+            cache.put(key, value);
+            written += weigher.weigh(key, value);
+        }
+        cache.cleanUp();
+        if (cache.stats().evictionCount() == evictions) {
+            throw new IllegalStateException("Node cache prefill did not evict: wrote " + written + " of capacity " + capacity);
+        }
+        return filled;
+    }
+
+    /**
+     * Reads every benchmark node until one pass has no node cache miss, at most {@link #MAX_READ_PASSES} passes.
+     * After a prefill, a policy may first prefer fillers over the new entries.
+     * @return the number of passes
+     */
+    static int readUntilResident(DocumentNodeStore store, int nodes) {
+        for (int pass = 1; ; pass++) {
+            long misses = store.getNodeCache().stats().missCount();
+            for (int id = 0; id < nodes; id++) { read(store.getRoot(), id); }
+            if (store.getNodeCache().stats().missCount() == misses || pass == MAX_READ_PASSES) { return pass; }
+        }
     }
 
     static void populate(DocumentNodeStore store, int nodes) throws Exception {
