@@ -953,9 +953,10 @@ feature; runtime changes do not survive a JVM restart.
 
 > **Performance note.** Caffeine SYNC can be slower than CacheLIRS for some
 > workloads. If cache misses are limiting throughput and the JVM has enough heap
-> headroom, try increasing the DocumentNodeStore `cache` setting by 25–50%.
-> Compare throughput, cache hit rate, and heap usage on a representative
-> workload to see whether the larger cache helps.
+> headroom, try increasing **Cache Size (in MB)** (`cache`) by 25–50% in the
+> [Apache Jackrabbit Oak Document NodeStore Service][osgi-config] OSGi
+> configuration. For example, increase 256 MB to 320–384 MB. Compare throughput,
+> cache hit rate, and heap usage on a representative workload.
 
 In a default setup the [DocumentNodeStoreService][osgi-config]
 takes a single config for `cache` which is internally distributed among the 
