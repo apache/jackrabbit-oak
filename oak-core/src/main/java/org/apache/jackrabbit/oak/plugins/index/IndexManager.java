@@ -104,10 +104,13 @@ final class IndexManager {
      * @param feature      the feature toggle that enables the index definition audit; changes
      *                     are only possible if the audit is enabled (also with the system
      *                     property {@link IndexDefinitionAudit#ENABLED_PROPERTY})
+     * @param reindexProgressFeature the feature toggle that enables live reindex monitoring
      */
-    IndexManager(NodeStore store, IndexEditorProvider indexEditors, @Nullable Feature feature) {
+    IndexManager(NodeStore store, IndexEditorProvider indexEditors, @Nullable Feature feature,
+            @Nullable Feature reindexProgressFeature) {
         this.store = store;
         this.indexUpdate = new IndexUpdateProvider(indexEditors);
+        indexUpdate.setReindexProgress(store, reindexProgressFeature);
         indexUpdate.setIndexDefinitionAuditFeature(feature);
         this.indexUpdateHook = new CompositeHook(
                 ResetCommitAttributeHook.INSTANCE,

@@ -766,6 +766,9 @@ public class Oak {
 
         initialContent(indexEditors, indexProvider);
 
+        Feature reindexProgress = newFeature(IndexUpdateProvider.FT_OAK_12568, whiteboard);
+        closer.register(reindexProgress);
+
         if (asyncTasks != null) {
             IndexMBeanRegistration indexRegistration = new IndexMBeanRegistration(
                     whiteboard);
@@ -773,13 +776,15 @@ public class Oak {
             for (Entry<String, Long> t : asyncTasks.entrySet()) {
                 AsyncIndexUpdate task = new AsyncIndexUpdate(t.getKey(), store,
                         indexEditors);
+                task.setReindexProgressFeature(reindexProgress);
                 indexRegistration.registerAsyncIndexer(task, t.getValue());
                 closer.register(task);
             }
 
-            PropertyIndexAsyncReindex asyncPI = new PropertyIndexAsyncReindex(
-                    new AsyncIndexUpdate(IndexConstants.ASYNC_REINDEX_VALUE,
-                            store, indexEditors, true), getExecutor());
+            AsyncIndexUpdate reindexTask = new AsyncIndexUpdate(IndexConstants.ASYNC_REINDEX_VALUE,
+                    store, indexEditors, true);
+            reindexTask.setReindexProgressFeature(reindexProgress);
+            PropertyIndexAsyncReindex asyncPI = new PropertyIndexAsyncReindex(reindexTask, getExecutor());
             regs.add(registerMBean(whiteboard,
                     PropertyIndexAsyncReindexMBean.class, asyncPI,
                     PropertyIndexAsyncReindexMBean.TYPE, "async"));
@@ -804,7 +809,8 @@ public class Oak {
         Feature indexDefinitionAudit = newFeature(IndexUpdateProvider.FT_OAK_12458, whiteboard);
         closer.register(indexDefinitionAudit);
         regs.add(registerMBean(whiteboard, IndexManagerMBean.class,
-                new IndexManagerMBeanImpl(store, indexEditors, indexDefinitionAudit), IndexManagerMBean.TYPE, "Index Manager"));
+                new IndexManagerMBeanImpl(store, indexEditors, indexDefinitionAudit, reindexProgress),
+                IndexManagerMBean.TYPE, "Index Manager"));
 
         regs.add(registerMBean(whiteboard, QueryStatsMBean.class,
                 queryEngineSettings.getQueryStats(), QueryStatsMBean.TYPE, "Oak Query Statistics (Extended)"));
@@ -814,6 +820,9 @@ public class Oak {
 
         // add index hooks later to prevent the OakInitializer to do excessive indexing
         IndexUpdateProvider indexUpdateProvider = new IndexUpdateProvider(indexEditors, failOnMissingIndexProvider);
+        StatisticsProvider statisticsProvider = WhiteboardUtils.getService(whiteboard, StatisticsProvider.class);
+        indexUpdateProvider.setReindexProgress(store, reindexProgress,
+                statisticsProvider == null ? StatisticsProvider.NOOP : statisticsProvider);
         indexUpdateProvider.setIndexDefinitionAuditFeature(indexDefinitionAudit);
         commitHooks.add(new EditorHook(indexUpdateProvider));
 
