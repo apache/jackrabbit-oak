@@ -224,8 +224,8 @@ public class IndexRootDirectoryTest {
             LuceneIndexDefinition defn = getDefn();
             assertThrows(uid, IOException.class, () -> rootDir.getIndexDir(defn, "/a", "default"));
             assertArrayEquals(uid, new String[]{"root"}, outer.list());
-            assertTrue(uid, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-1").list().length == 0);
-            assertTrue(uid, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-a").list().length == 0);
+            assertEquals(uid, 0, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-1").list().length);
+            assertEquals(uid, 0, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-a").list().length);
         }
     }
 
@@ -237,8 +237,8 @@ public class IndexRootDirectoryTest {
         IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
         builder = EMPTY_NODE.builder();
         builder.child(":status").setProperty("uid", "12");
-        File dir = rootDir.getIndexDir(getDefn(), "/a", "default");
-        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), dir.getParentFile());
+        File indexDir = rootDir.getIndexDir(getDefn(), "/a", "default");
+        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), indexDir.getParentFile());
     }
 
     private NodeBuilder resetBuilder() {

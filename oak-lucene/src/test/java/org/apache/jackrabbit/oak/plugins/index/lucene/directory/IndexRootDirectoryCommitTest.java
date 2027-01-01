@@ -25,7 +25,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import javax.jcr.SimpleCredentials;
@@ -173,7 +172,7 @@ public class IndexRootDirectoryCommitTest {
             Path siblingPath = sibling.toPath().toRealPath();
             List<Path> created;
             try (Stream<Path> s = Files.walk(outer.toPath())) {
-                created = s.collect(Collectors.toList());
+                created = s.toList();
             }
             for (Path p : created) {
                 Path real = p.toRealPath();
@@ -198,7 +197,7 @@ public class IndexRootDirectoryCommitTest {
             List<Path> files;
             try (Stream<Path> s = Files.walk(outer.toPath())) {
                 files = s.filter(p -> p.getFileName().toString().equals("file.bin"))
-                        .collect(Collectors.toList());
+                        .toList();
             }
             assertEquals("file.bin must be materialized exactly once: " + files, 1, files.size());
             assertTrue("file must stay inside index root: " + files.get(0),

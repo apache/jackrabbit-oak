@@ -92,8 +92,8 @@ public class IndexRootDirectoryTest {
         IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
         builder = EMPTY_NODE.builder();
         builder.child(":status").setProperty("uid", "12");
-        File dir = rootDir.getIndexDir(getDefn(), "/a", "default");
-        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), dir.getParentFile());
+        File indexDir = rootDir.getIndexDir(getDefn(), "/a", "default");
+        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), indexDir.getParentFile());
     }
 
     @Test
