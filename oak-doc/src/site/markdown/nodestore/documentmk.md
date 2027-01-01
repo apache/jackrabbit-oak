@@ -951,6 +951,12 @@ store with a fresh builder, for example by restarting the OSGi service in the
 same JVM. On JVM startup, `-Doak.documentMK.caffeineCache=true` enables the
 feature; runtime changes do not survive a JVM restart.
 
+> **Performance note.** Caffeine SYNC can be slower than CacheLIRS for some
+> workloads. If cache misses are limiting throughput and the JVM has enough heap
+> headroom, try increasing the DocumentNodeStore `cache` setting by 25–50%.
+> Compare throughput, cache hit rate, and heap usage on a representative
+> workload to see whether the larger cache helps.
+
 In a default setup the [DocumentNodeStoreService][osgi-config]
 takes a single config for `cache` which is internally distributed among the 
 various caches above in following way
