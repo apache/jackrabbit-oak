@@ -59,6 +59,8 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
     private final DataType keyType;
     private final DataType valueType;
     private final CacheMetadata<K> memCacheMetadata;
+    // Synchronous Caffeine callbacks can race with invalidations on other threads; order their async queue writes.
+    private final Object writeQueueLock;
     private final DocumentNodeStore nodeStore;
     private final boolean async;
     CacheWriteQueue<K, V> writeQueue;
@@ -71,12 +73,14 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
             CacheType type,
             CacheActionDispatcher dispatcher,
             StatisticsProvider statisticsProvider,
-            boolean async) {
+            boolean async,
+            boolean orderEvictions) {
         this.cache = cache;
         this.memCache = memCache;
         this.type = type;
         this.nodeStore = docNodeStore;
         this.async = async;
+        this.writeQueueLock = async && orderEvictions ? new Object() : null;
         PersistentCache.LOG.info("wrapping map " + this.type);
         map = new MultiGenerationMap<K, V>();
         keyType = new KeyDataType(type);
@@ -259,12 +263,20 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
 
     @Override
     public void invalidate(K key) {
+        // Caffeine may run a pending callback here; invalidate before acquiring writeQueueLock to avoid deadlock.
         memCache.invalidate(key);
-        memCacheMetadata.remove(key);
-        if (async) {
-            writeQueue.addInvalidate(singleton(key));
+        if (writeQueueLock != null) {
+            synchronized (writeQueueLock) {
+                memCacheMetadata.remove(key);
+                writeQueue.addInvalidate(singleton(key));
+            }
         } else {
-            write(key, null);
+            memCacheMetadata.remove(key);
+            if (async) {
+                writeQueue.addInvalidate(singleton(key));
+            } else {
+                write(key, null);
+            }
         }
         broadcast(key, null);
         stats.markInvalidateOne();
@@ -297,6 +309,17 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
     @Override
     public ConcurrentMap<K, V> asMap() {
         return memCache.asMap();
+    }
+
+    void putLoadedIfAbsent(K key, V value) {
+        if (writeQueueLock == null) {
+            memCache.asMap().putIfAbsent(key, value);
+        } else {
+            memCache.get(key, k -> {
+                memCacheMetadata.increment(k);
+                return value;
+            });
+        }
     }
 
     @Override
@@ -341,30 +364,22 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
     @Override
     public void evicted(K key, V value, EvictionCause cause) {
         if (async && Objects.nonNull(cause) && EVICTION_CAUSES.contains(cause) && value != null) {
-            CacheMetadata.MetadataEntry metadata = memCacheMetadata.remove(key);
-            boolean qualifiesToPersist = true;
-            if (metadata != null && metadata.isReadFromPersistentCache()) {
-                qualifiesToPersist = false;
-                stats.markPutRejectedAlreadyPersisted();
-            } else if (metadata != null && metadata.getAccessCount() < 1) {
-                qualifiesToPersist = false;
-                stats.markPutRejectedEntryNotUsed();
-            } else if (!type.shouldCache(nodeStore, key)){
-                qualifiesToPersist = false;
-                stats.markPutRejectedAsCachedInSecondary();
-            }
-
-            if (qualifiesToPersist) {
-                boolean addedToQueue = writeQueue.addPut(key, value);
-                if (addedToQueue) {
-                    long memory = 0L;
-                    memory += (key == null ? 0L : keyType.getMemory(key));
-                    memory += (value == null ? 0L : valueType.getMemory(value));
-                    stats.markBytesWritten(memory);
-                    stats.markPut();
-                } else {
-                    stats.markPutRejectedQueueFull();
+            boolean queued;
+            if (writeQueueLock == null) {
+                // Preserve legacy persistence when metadata is missing, for example after cleanUp().
+                queued = enqueueEviction(key, value, memCacheMetadata.remove(key));
+            } else {
+                synchronized (writeQueueLock) {
+                    CacheMetadata.MetadataEntry metadata = memCacheMetadata.remove(key);
+                    // Invalidation may have removed the metadata before this callback ran.
+                    queued = metadata != null && enqueueEviction(key, value, metadata);
                 }
+            }
+            if (queued) {
+                long memory = key == null ? 0L : keyType.getMemory(key);
+                memory += valueType.getMemory(value);
+                stats.markBytesWritten(memory);
+                stats.markPut();
             }
         }
     }
@@ -375,5 +390,20 @@ class NodeCache<K extends CacheValue, V extends  CacheValue>
 
     Map<K, V> getGenerationalMap() {
         return Collections.unmodifiableMap(map);
+    }
+
+    private boolean enqueueEviction(K key, V value, CacheMetadata.MetadataEntry metadata) {
+        if (metadata != null && metadata.isReadFromPersistentCache()) {
+            stats.markPutRejectedAlreadyPersisted();
+        } else if (metadata != null && metadata.getAccessCount() < 1) {
+            stats.markPutRejectedEntryNotUsed();
+        } else if (!type.shouldCache(nodeStore, key)) {
+            stats.markPutRejectedAsCachedInSecondary();
+        } else if (writeQueue.addPut(key, value)) {
+            return true;
+        } else {
+            stats.markPutRejectedQueueFull();
+        }
+        return false;
     }
 }

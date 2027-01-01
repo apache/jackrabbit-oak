@@ -19,6 +19,7 @@ package org.apache.jackrabbit.oak.cache.impl.maintenance;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -302,6 +303,7 @@ public class CacheBuilderMaintenanceTest {
     @Test
     public void synchronousMaintenanceRunsInline() {
         AtomicReference<Thread> evictionThread = new AtomicReference<>();
+        AtomicInteger evictions = new AtomicInteger();
 
         Cache<String, String> cache = CacheBuilder.<String, String>newBuilder()
                 .maximumSize(1)
@@ -309,15 +311,19 @@ public class CacheBuilderMaintenanceTest {
                 .evictionListener((k, v, cause) -> {
                     if (cause == EvictionCause.SIZE) {
                         evictionThread.set(Thread.currentThread());
+                        evictions.incrementAndGet();
+                        throw new IllegalStateException("Simulated eviction listener failure");
                     }
                 })
                 .build();
 
         cache.put("k1", "v1");
-        cache.put("k2", "v2");
+        Assert.assertEquals("v2", cache.get("k2", key -> "v2"));
 
         Assert.assertSame("maintenance should run inline in synchronous mode",
                 Thread.currentThread(), evictionThread.get());
+        cache.put("k3", "v3");
+        Assert.assertEquals("Listener failures must not stop subsequent eviction", 2, evictions.get());
     }
 
     /** Refresh must not block callers even when SYNC is requested. */
