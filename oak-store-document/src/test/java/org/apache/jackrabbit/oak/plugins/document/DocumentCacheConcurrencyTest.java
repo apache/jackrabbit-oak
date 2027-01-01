@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
+import org.apache.jackrabbit.oak.plugins.document.persistentCache.CacheType;
+import org.apache.jackrabbit.oak.plugins.document.util.Utils;
 import org.apache.jackrabbit.oak.spi.commit.CommitInfo;
 import org.apache.jackrabbit.oak.spi.commit.EmptyHook;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
@@ -40,6 +42,7 @@ import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.Mockito;
 
 /** Tests cross-cache loading in {@link DocumentNodeStore}. */
 public class DocumentCacheConcurrencyTest {
@@ -51,14 +54,20 @@ public class DocumentCacheConcurrencyTest {
     @Test
     public void nodeReadCompletesDuringChildrenLoad() throws Exception {
         boolean previous = DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.get();
+        boolean previousAsync = DocumentNodeStoreBuilder.FT_DOCUMENT_CACHE_ASYNC_MAINTENANCE_ENABLED.getAndSet(false);
         try {
             for (boolean caffeine : new boolean[] {false, true}) {
                 DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(caffeine);
-                verifyNodeReadDuringChildrenLoad(false);
+                verifyNodeReadDuringChildrenLoad(false, false, false);
             }
-            verifyNodeReadDuringChildrenLoad(true);
+            verifyNodeReadDuringChildrenLoad(false, false, true);
+            DocumentNodeStoreBuilder.FT_DOCUMENT_CACHE_ASYNC_MAINTENANCE_ENABLED.set(true);
+            verifyNodeReadDuringChildrenLoad(true, true, false);
+            verifyNodeReadDuringChildrenLoad(true, false, false);
+            verifyNodeReadDuringChildrenLoad(false, true, false);
         } finally {
             DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED.set(previous);
+            DocumentNodeStoreBuilder.FT_DOCUMENT_CACHE_ASYNC_MAINTENANCE_ENABLED.set(previousAsync);
         }
     }
 
@@ -145,12 +154,50 @@ public class DocumentCacheConcurrencyTest {
                 });
     }
 
-    private void verifyNodeReadDuringChildrenLoad(boolean persistentHit) throws Exception {
+    /** ASYNC avoids the disk-backed children lookup while SYNC retains that optimization. */
+    @Test
+    public void persistentChildrenLookupIsBypassedOnlyForEntryOwnedCaches() throws Exception {
+        try (AutoCloseable features = DocumentCacheFeatureTestSupport.enableAsyncMaintenance()) {
+            for (boolean nodeMode : new boolean[] {false, true}) {
+                for (boolean childrenMode : new boolean[] {false, true}) {
+                    MemoryDocumentStore documents = Mockito.spy(new MemoryDocumentStore());
+                    DocumentNodeStoreBuilder<?> builder = new DocumentNodeStoreBuilder<>()
+                            .setDocumentStore(documents).setAsyncDelay(0)
+                            .setPersistentCache(temporaryFolder.newFolder().getAbsolutePath() + ",-async")
+                            .setCacheAsyncMaintenance(CacheType.NODE, nodeMode)
+                            .setCacheAsyncMaintenance(CacheType.CHILDREN, childrenMode);
+                    DocumentNodeStore store = builder.build();
+                    try {
+                        RevisionVector revision = store.getRoot().getLastRevision();
+                        NamePathRev key = new NamePathRev("", Path.ROOT, revision);
+                        DocumentNodeState.Children children = new DocumentNodeState.Children();
+                        store.getNodeChildrenCache().put(key, children);
+                        store.getNodeChildrenCache().asMap().remove(key);
+                        Assert.assertNull(store.getNodeChildrenCache().asMap().get(key));
+                        Mockito.clearInvocations(documents);
+                        Path missing = Path.fromString("/missing");
+                        Assert.assertNull(store.getNode(missing, revision));
+                        boolean bypass = nodeMode || childrenMode;
+                        Mockito.verify(documents, Mockito.times(bypass ? 1 : 0))
+                                .find(Collection.NODES, Utils.getIdFromPath(missing));
+                        Assert.assertEquals(children, store.getNodeChildrenCache().getIfPresent(key));
+                    } finally {
+                        store.dispose();
+                    }
+                }
+            }
+        }
+    }
+
+    private void verifyNodeReadDuringChildrenLoad(boolean nodeAsync, boolean childrenAsync,
+                                                  boolean persistentHit) throws Exception {
         PausingDocumentStore documents = new PausingDocumentStore();
         DocumentNodeStoreBuilder<?> builder = new DocumentNodeStoreBuilder<>()
                 .setDocumentStore(documents)
                 .setAsyncDelay(0)
-                .setPersistentCache(temporaryFolder.newFolder().getAbsolutePath());
+                .setPersistentCache(temporaryFolder.newFolder().getAbsolutePath())
+                .setCacheAsyncMaintenance(CacheType.NODE, nodeAsync)
+                .setCacheAsyncMaintenance(CacheType.CHILDREN, childrenAsync);
         DocumentNodeStore store = builder.build();
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
@@ -170,7 +217,8 @@ public class DocumentCacheConcurrencyTest {
             }
             Future<DocumentNodeState> node = executor.submit(() ->
                     store.getNode(Path.fromString("/a"), parent.getLastRevision()));
-            Assert.assertNotNull("Node read must complete while children load is paused",
+            Assert.assertNotNull("Node read must complete while children load is paused (node ASYNC: "
+                            + nodeAsync + ", children ASYNC: " + childrenAsync + ", persistent hit: " + persistentHit + ")",
                     node.get(5, TimeUnit.SECONDS));
             documents.release.countDown();
             Assert.assertTrue(children.get(10, TimeUnit.SECONDS).children.contains("a"));
