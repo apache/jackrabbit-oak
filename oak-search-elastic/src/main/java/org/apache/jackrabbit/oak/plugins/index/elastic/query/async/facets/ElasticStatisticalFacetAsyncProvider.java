@@ -28,10 +28,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.lang3.mutable.MutableInt;
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.plugins.index.elastic.ElasticConnection;
 import org.apache.jackrabbit.oak.plugins.index.elastic.ElasticIndexDefinition;
 import org.apache.jackrabbit.oak.plugins.index.elastic.query.ElasticRequestHandler;
-import org.apache.jackrabbit.oak.plugins.index.elastic.query.ElasticResponseHandler;
 import org.apache.jackrabbit.oak.plugins.index.elastic.util.ElasticIndexUtils;
 import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
 import org.apache.jackrabbit.oak.plugins.index.search.spi.query.FulltextIndex;
@@ -43,12 +43,12 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -61,9 +61,8 @@ public class ElasticStatisticalFacetAsyncProvider implements ElasticFacetProvide
 
     private static final Logger LOG = LoggerFactory.getLogger(ElasticStatisticalFacetAsyncProvider.class);
 
-    private final ElasticResponseHandler elasticResponseHandler;
     private final Predicate<String> isAccessible;
-    private final Set<String> facetFields;
+    private final Map<String, String> facetFieldToProperty;
     private final long facetsEvaluationTimeoutMs;
     private Map<String, List<FulltextIndex.Facet>> facets;
     private final SearchRequest searchRequest;
@@ -83,19 +82,17 @@ public class ElasticStatisticalFacetAsyncProvider implements ElasticFacetProvide
     private long computeStatisticalFacetsTimeNanos;
 
     ElasticStatisticalFacetAsyncProvider(ElasticConnection connection, ElasticIndexDefinition indexDefinition,
-                                         ElasticRequestHandler elasticRequestHandler, ElasticResponseHandler elasticResponseHandler,
-                                         Predicate<String> isAccessible, int sampleSize, long facetsEvaluationTimeoutMs) {
+                                         ElasticRequestHandler elasticRequestHandler, Predicate<String> isAccessible,
+                                         int sampleSize, long facetsEvaluationTimeoutMs) {
 
-        this.elasticResponseHandler = elasticResponseHandler;
         this.isAccessible = isAccessible;
-        this.facetFields = elasticRequestHandler.facetFields().
-                map(ElasticIndexUtils::fieldName).
-                collect(Collectors.toUnmodifiableSet());
+        this.facetFieldToProperty = elasticRequestHandler.facetFields()
+                .collect(Collectors.toUnmodifiableMap(ElasticIndexUtils::fieldName, Function.identity(), (a, b) -> a));
         this.facetsEvaluationTimeoutMs = facetsEvaluationTimeoutMs;
 
         this.searchRequest = SearchRequest.of(srb -> srb.index(indexDefinition.getIndexAlias())
                 .trackTotalHits(thb -> thb.enabled(true))
-                .source(SourceConfig.of(scf -> scf.filter(ff -> ff.includes(FieldNames.PATH).includes(new ArrayList<>(facetFields)))))
+                .source(SourceConfig.of(scf -> scf.filter(ff -> ff.includes(FieldNames.PATH).includes(new ArrayList<>(facetFieldToProperty.keySet())))))
                 .query(Query.of(qb -> qb.bool(elasticRequestHandler.baseQueryBuilder().build())))
                 .aggregations(elasticRequestHandler.aggregations())
                 .size(sampleSize)
@@ -152,7 +149,7 @@ public class ElasticStatisticalFacetAsyncProvider implements ElasticFacetProvide
             Map<String, Map<String, MutableInt>> accessibleFacets = new HashMap<>();
             searchResponse.hits().hits().stream()
                     // Possible candidate for parallelization using parallel streams
-                    .filter(this::isAccessible)
+                    .filter(hit -> ElasticIndexUtils.isAccessiblePath(hit.source().get(FieldNames.PATH).asText(), this::isAccessible))
                     .forEach(hit -> processFilteredHit(hit, accessibleFacets));
             Map<String, List<FulltextIndex.Facet>> facets = computeStatisticalFacets(allFacets, accessibleFacets);
             if (LOG.isDebugEnabled()) {
@@ -167,18 +164,17 @@ public class ElasticStatisticalFacetAsyncProvider implements ElasticFacetProvide
     private void processFilteredHit(Hit<ObjectNode> searchHit, Map<String, Map<String, MutableInt>> accessibleFacets) {
         long start = System.nanoTime();
         ObjectNode source = searchHit.source();
-        for (String field : facetFields) {
-            JsonNode value;
-            if (source != null) {
-                value = source.get(field);
-                if (value != null) {
-                    if (value.getNodeType() == JsonNodeType.ARRAY) {
-                        for (JsonNode item : value) {
-                            updateAccessibleFacets(accessibleFacets, field, item.asText());
-                        }
-                    } else {
-                        updateAccessibleFacets(accessibleFacets, field, value.asText());
+        String path = source.get(FieldNames.PATH).asText();
+        for (Map.Entry<String, String> facetField : facetFieldToProperty.entrySet()) {
+            String field = facetField.getKey();
+            JsonNode value = source.get(field);
+            if (ElasticIndexUtils.isAccessiblePath(value, PathUtils.concat(path, facetField.getValue()), this::isAccessible)) {
+                if (value.getNodeType() == JsonNodeType.ARRAY) {
+                    for (JsonNode item : value) {
+                        updateAccessibleFacets(accessibleFacets, field, item.asText());
                     }
+                } else {
+                    updateAccessibleFacets(accessibleFacets, field, value.asText());
                 }
             }
         }
@@ -205,10 +201,9 @@ public class ElasticStatisticalFacetAsyncProvider implements ElasticFacetProvide
         });
     }
 
-    private boolean isAccessible(Hit<ObjectNode> searchHit) {
+    private boolean isAccessible(String path) {
         long start = System.nanoTime();
-        String path = elasticResponseHandler.getPath(searchHit);
-        boolean result = path != null && isAccessible.test(path);
+        boolean result = isAccessible.test(path);
         long durationNanos = System.nanoTime() - start;
         long durationMillis = TimeUnit.NANOSECONDS.toMillis(durationNanos);
         if (durationMillis > 10) {
@@ -221,9 +216,9 @@ public class ElasticStatisticalFacetAsyncProvider implements ElasticFacetProvide
     private Map<String, List<FulltextIndex.Facet>> processAggregations(Map<String, Aggregate> aggregations) {
         long start = System.nanoTime();
         Map<String, List<FulltextIndex.Facet>> allFacets = new HashMap<>();
-        for (String field : facetFields) {
-            List<StringTermsBucket> buckets = aggregations.get(field).sterms().buckets().array();
-            allFacets.put(field, buckets.stream()
+        for (Map.Entry<String, String> facetField : facetFieldToProperty.entrySet()) {
+            List<StringTermsBucket> buckets = aggregations.get(facetField.getValue()).sterms().buckets().array();
+            allFacets.put(facetField.getKey(), buckets.stream()
                     .map(b -> new FulltextIndex.Facet(b.key().stringValue(), (int) b.docCount()))
                     .collect(Collectors.toUnmodifiableList())
             );

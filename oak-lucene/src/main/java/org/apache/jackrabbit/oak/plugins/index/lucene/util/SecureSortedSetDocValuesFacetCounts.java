@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
 import org.apache.jackrabbit.oak.spi.query.Filter;
 import org.apache.lucene.document.Document;
@@ -138,8 +139,10 @@ class SecureSortedSetDocValuesFacetCounts extends SortedSetDocValuesFacetCounts 
         private void filterFacet(int docId) throws IOException {
             Document document = reader.document(docId);
 
+            String docPath = document.getField(FieldNames.PATH).stringValue();
+            String testPath = FieldNames.NODE_NAME.equals(dimension) ? docPath : PathUtils.concat(docPath, dimension);
             // filter using doc values (avoiding requiring stored values)
-            if (!filter.isAccessible(document.getField(FieldNames.PATH).stringValue() + "/" + dimension)) {
+            if (!filter.isAccessible(testPath)) {
 
                 SortedSetDocValues docValues = state.getDocValues();
                 docValues.setDocument(docId);

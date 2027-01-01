@@ -18,6 +18,7 @@
  */
 package org.apache.jackrabbit.oak.plugins.index.lucene.util;
 
+import org.apache.jackrabbit.oak.commons.PathUtils;
 import org.apache.jackrabbit.oak.commons.time.Stopwatch;
 import org.apache.jackrabbit.oak.commons.collections.AbstractIterator;
 import org.apache.jackrabbit.oak.plugins.index.search.FieldNames;
@@ -177,7 +178,9 @@ class StatisticalSortedSetDocValuesFacetCounts extends SortedSetDocValuesFacetCo
             int docId = sampleIterator.next();
             Document doc = reader.document(docId);
 
-            if (filter.isAccessible(doc.getField(FieldNames.PATH).stringValue() + "/" + dim)) {
+            String docPath = doc.getField(FieldNames.PATH).stringValue();
+            String testPath = FieldNames.NODE_NAME.equals(dim) ? docPath : PathUtils.concat(docPath, dim);
+            if (filter.isAccessible(testPath)) {
                 count++;
             }
         }

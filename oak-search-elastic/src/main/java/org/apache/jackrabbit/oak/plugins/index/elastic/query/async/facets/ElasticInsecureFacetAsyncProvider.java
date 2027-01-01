@@ -41,6 +41,8 @@ class ElasticInsecureFacetAsyncProvider implements ElasticFacetProvider, Elastic
 
     private final CountDownLatch latch = new CountDownLatch(1);
 
+    // null means "no facets for this column", as in the other providers; an empty list would render as {}
+    @SuppressWarnings("java:S1168")
     @Override
     public List<FulltextIndex.Facet> getFacets(int numberOfFacets, String columnName) {
         LOG.trace("Requested facets for {} - Latch count: {}", columnName, latch.getCount());
@@ -56,6 +58,9 @@ class ElasticInsecureFacetAsyncProvider implements ElasticFacetProvider, Elastic
         LOG.trace("Reading facets for {} from aggregations {}", columnName, aggregations);
         if (aggregations != null) {
             Aggregate aggregate = aggregations.get(FulltextIndex.parseFacetField(columnName));
+            if (aggregate == null) {
+                return null;
+            }
             return aggregate.sterms().buckets().array().stream()
                     .map(term -> new FulltextIndex.Facet(term.key().stringValue(), (int) term.docCount()))
                     .collect(Collectors.toList());

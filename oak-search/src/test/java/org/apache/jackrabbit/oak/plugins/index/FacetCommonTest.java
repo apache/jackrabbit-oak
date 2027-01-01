@@ -17,22 +17,28 @@
 package org.apache.jackrabbit.oak.plugins.index;
 
 import org.apache.jackrabbit.JcrConstants;
+import org.apache.jackrabbit.api.security.JackrabbitAccessControlList;
 import org.apache.jackrabbit.commons.jackrabbit.authorization.AccessControlUtils;
 import org.apache.jackrabbit.oak.api.Type;
 import org.apache.jackrabbit.oak.commons.PerfLogger;
 import org.apache.jackrabbit.oak.plugins.index.search.util.IndexDefinitionBuilder;
 import org.apache.jackrabbit.oak.query.AbstractJcrTest;
 import org.apache.jackrabbit.oak.query.facet.FacetResult;
+import org.apache.jackrabbit.oak.spi.security.authorization.accesscontrol.AccessControlConstants;
+import org.apache.jackrabbit.oak.spi.security.privilege.PrivilegeConstants;
 import org.junit.Before;
 import org.junit.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.jcr.Node;
+import javax.jcr.PropertyType;
 import javax.jcr.RepositoryException;
+import javax.jcr.Value;
 import javax.jcr.query.Query;
 import javax.jcr.query.QueryResult;
 import javax.jcr.query.RowIterator;
+import javax.jcr.security.AccessControlManager;
 import javax.jcr.security.Privilege;
 import java.util.HashMap;
 import java.util.Map;
@@ -42,7 +48,13 @@ import java.util.stream.Collectors;
 
 import static org.apache.jackrabbit.commons.JcrUtils.getOrCreateByPath;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.FACETS;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROPDEF_PROP_NODE_NAME;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_FACETS_TOP_CHILDREN;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_FUNCTION;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_IS_REGEX;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_NAME;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_NODE_SCOPE_INDEX;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_PROPERTY_INDEX;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_RANDOM_SEED;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_REFRESH_DEFN;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_SECURE_FACETS;
@@ -50,6 +62,7 @@ import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConsta
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_SECURE_FACETS_VALUE_SECURE;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_SECURE_FACETS_VALUE_STATISTICAL;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.PROP_STATISTICAL_FACET_SAMPLE_SIZE;
+import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.REGEX_ALL_PROPS;
 import static org.apache.jackrabbit.oak.plugins.index.search.FulltextIndexConstants.STATISTICAL_FACET_SAMPLE_SIZE_DEFAULT;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -88,6 +101,7 @@ public abstract class FacetCommonTest extends AbstractJcrTest {
         indexRule.property("foo").propertyIndex().getBuilderTree().setProperty(FACET_PROP, true, Type.BOOLEAN);
         indexRule.property("bar").propertyIndex().getBuilderTree().setProperty(FACET_PROP, true, Type.BOOLEAN);
         indexRule.property("baz").propertyIndex().getBuilderTree().setProperty(FACET_PROP, true, Type.BOOLEAN);
+        indexRule.property("dc.title").propertyIndex().getBuilderTree().setProperty(FACET_PROP, true, Type.BOOLEAN);
 
         indexOptions.setIndex(adminSession, indexName, builder);
         indexNode = indexOptions.getIndexNode(adminSession, indexName);
@@ -282,6 +296,39 @@ public abstract class FacetCommonTest extends AbstractJcrTest {
     }
 
     @Test
+    public void statisticalFacets_withOneLabelPropertyReadDenied() throws Exception {
+        Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
+        facetConfig.setProperty(PROP_SECURE_FACETS, PROP_SECURE_FACETS_VALUE_STATISTICAL);
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        createDataset(NUM_LEAF_NODES_FOR_LARGE_DATASET);
+        Node childWithDeniedProp = allow(adminSession.getNode("/parent").addNode("par4")).addNode("c0");
+        childWithDeniedProp.setProperty("cons", "val");
+        childWithDeniedProp.setProperty("foo", "l4");
+        denyPropertyRead(childWithDeniedProp, "foo");
+        adminSession.save();
+
+        assertTrue(anonymousSession.nodeExists(childWithDeniedProp.getPath()));
+        assertFalse(anonymousSession.propertyExists(childWithDeniedProp.getPath() + "/foo"));
+
+        assertEventually(() -> {
+            Map<String, Integer> facets = getFacets();
+            assertEquals("Unexpected number of facets", actualAclLabelCount.size(), facets.size());
+            assertFalse("Denied property value must not be present in facets", facets.containsKey("l4"));
+
+            for (Map.Entry<String, Integer> facet : actualAclLabelCount.entrySet()) {
+                String facetLabel = facet.getKey();
+                int facetCount = facets.get(facetLabel);
+                float ratio = ((float) facetCount) / facet.getValue();
+                assertTrue("Facet count for label: " + facetLabel + " is outside of 10% margin of error. " +
+                                "Expected: " + facet.getValue() + "; Got: " + facetCount + "; Ratio: " + ratio,
+                        Math.abs(ratio - 1) < 0.1);
+            }
+        });
+    }
+
+    @Test
     public void secureFacets_withAdminSession() throws Exception {
         Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
         facetConfig.setProperty(PROP_SECURE_FACETS, PROP_SECURE_FACETS_VALUE_INSECURE);
@@ -370,6 +417,219 @@ public abstract class FacetCommonTest extends AbstractJcrTest {
         });
     }
 
+    @Test
+    public void secureFacets_withPropertyReadDenied() throws Exception {
+        facetsWithPropertyReadDenied(PROP_SECURE_FACETS_VALUE_SECURE, "cons");
+    }
+
+    @Test
+    public void statisticalFacets_withPropertyReadDenied() throws Exception {
+        facetsWithPropertyReadDenied(PROP_SECURE_FACETS_VALUE_STATISTICAL, "cons");
+    }
+
+    // a constraint on a relative property makes the index return the ancestor path instead of the indexed node path
+    @Test
+    public void secureFacets_withPropertyReadDeniedOnRelativePropertyQuery() throws Exception {
+        facetsWithPropertyReadDenied(PROP_SECURE_FACETS_VALUE_SECURE, "jcr:content/cons");
+    }
+
+    @Test
+    public void statisticalFacets_withPropertyReadDeniedOnRelativePropertyQuery() throws Exception {
+        facetsWithPropertyReadDenied(PROP_SECURE_FACETS_VALUE_STATISTICAL, "jcr:content/cons");
+    }
+
+    private void facetsWithPropertyReadDenied(String facetType, String consProperty) throws Exception {
+        Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
+        facetConfig.setProperty(PROP_SECURE_FACETS, facetType);
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        Node par = allow(getOrCreateByPath("/parent", "oak:Unstructured", adminSession));
+        Node content1 = createDocumentNode(par.addNode("doc1"), JcrConstants.JCR_CONTENT, "secret");
+        content1.setProperty("bar", "m0");
+        createDocumentNode(par.addNode("doc2"), JcrConstants.JCR_CONTENT, "apple");
+        denyPropertyRead(content1, "foo");
+        adminSession.save();
+
+        assertTrue(anonymousSession.nodeExists("/parent/doc1/jcr:content"));
+        assertFalse(anonymousSession.propertyExists("/parent/doc1/jcr:content/foo"));
+
+        String query = "SELECT [jcr:path], [rep:facet(foo)], [rep:facet(bar)] FROM [nt:base] WHERE [" + consProperty + "] = 'val'";
+        assertEventually(() -> assertEquals(Map.of("apple", 1, "m0", 1), facetsOf(executeQuery(query))));
+    }
+
+    // Elasticsearch escapes the '.' in the field name: the permission check must use the property name
+    @Test
+    public void secureFacets_withPropertyReadDeniedOnEscapedPropertyName() throws Exception {
+        facetsWithPropertyReadDeniedOnEscapedPropertyName(PROP_SECURE_FACETS_VALUE_SECURE);
+    }
+
+    @Test
+    public void statisticalFacets_withPropertyReadDeniedOnEscapedPropertyName() throws Exception {
+        facetsWithPropertyReadDeniedOnEscapedPropertyName(PROP_SECURE_FACETS_VALUE_STATISTICAL);
+    }
+
+    private void facetsWithPropertyReadDeniedOnEscapedPropertyName(String facetType) throws Exception {
+        Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
+        facetConfig.setProperty(PROP_SECURE_FACETS, facetType);
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        Node par = allow(getOrCreateByPath("/parent", "oak:Unstructured", adminSession));
+        Node doc1 = createDocumentNode(par, "doc1", "l0");
+        doc1.setProperty("dc.title", "secret");
+        createDocumentNode(par, "doc2", "l0").setProperty("dc.title", "apple");
+        denyPropertyRead(doc1, "dc.title");
+        adminSession.save();
+
+        String query = "SELECT [jcr:path], [rep:facet(dc.title)] FROM [nt:base] WHERE [cons] = 'val'";
+        assertEventually(() -> assertEquals(Map.of("apple", 1), facetsOf(executeQuery(query))));
+    }
+
+    @Test
+    public void secureFacets_withPropertyReadDeniedOnRelativeFacet() throws Exception {
+        facetsWithPropertyReadDeniedOnRelativeFacet(PROP_SECURE_FACETS_VALUE_SECURE);
+    }
+
+    @Test
+    public void statisticalFacets_withPropertyReadDeniedOnRelativeFacet() throws Exception {
+        facetsWithPropertyReadDeniedOnRelativeFacet(PROP_SECURE_FACETS_VALUE_STATISTICAL);
+    }
+
+    // the facet is on a property of a child node: the permission check must use the full relative path
+    private void facetsWithPropertyReadDeniedOnRelativeFacet(String facetType) throws Exception {
+        Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
+        facetConfig.setProperty(PROP_SECURE_FACETS, facetType);
+        Node contentFoo = indexNode.getNode("indexRules/nt:base/properties").addNode("contentFoo");
+        contentFoo.setProperty(PROP_NAME, "jcr:content/foo");
+        contentFoo.setProperty(PROP_PROPERTY_INDEX, true);
+        contentFoo.setProperty(FACET_PROP, true);
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        Node par = allow(getOrCreateByPath("/parent", "oak:Unstructured", adminSession));
+        Node content1 = createDocumentNode(par, "doc1", "l0").addNode(JcrConstants.JCR_CONTENT);
+        content1.setProperty("foo", "secret");
+        createDocumentNode(par, "doc2", "l0").addNode(JcrConstants.JCR_CONTENT).setProperty("foo", "apple");
+        denyPropertyRead(content1, "foo");
+        adminSession.save();
+
+        assertTrue(anonymousSession.nodeExists("/parent/doc1/jcr:content"));
+        assertFalse(anonymousSession.propertyExists("/parent/doc1/jcr:content/foo"));
+
+        String query = "SELECT [jcr:path], [rep:facet(jcr:content/foo)] FROM [nt:base] WHERE [cons] = 'val'";
+        assertEventually(() -> assertEquals(Map.of("apple", 1), facetsOf(executeQuery(query))));
+    }
+
+    @Test
+    public void secureFacets_doNotExposeHiddenFields() throws Exception {
+        facetsDoNotExposeHiddenFields(PROP_SECURE_FACETS_VALUE_SECURE);
+    }
+
+    @Test
+    public void statisticalFacets_doNotExposeHiddenFields() throws Exception {
+        facetsDoNotExposeHiddenFields(PROP_SECURE_FACETS_VALUE_STATISTICAL);
+    }
+
+    @Test
+    public void insecureFacets_doNotExposeHiddenFields() throws Exception {
+        facetsDoNotExposeHiddenFields(PROP_SECURE_FACETS_VALUE_INSECURE);
+    }
+
+    private void facetsDoNotExposeHiddenFields(String facetType) throws Exception {
+        Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
+        facetConfig.setProperty(PROP_SECURE_FACETS, facetType);
+        // a regex facet definition also matches hidden and function fields, which hold values of other properties
+        Node props = indexNode.getNode("indexRules/nt:base/properties");
+        Node allProps = props.addNode("allProps");
+        allProps.setProperty(PROP_NAME, REGEX_ALL_PROPS);
+        allProps.setProperty(PROP_IS_REGEX, true);
+        allProps.setProperty(FACET_PROP, true);
+        props.getNode("foo").setProperty(PROP_NODE_SCOPE_INDEX, true);
+        props.addNode("lowerFoo").setProperty(PROP_FUNCTION, "lower([foo])");
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        Node par = allow(getOrCreateByPath("/parent", "oak:Unstructured", adminSession));
+        Node doc = createDocumentNode(par, "doc", "secret");
+        doc.setProperty("bar", "m0");
+        denyPropertyRead(doc, "foo");
+        adminSession.save();
+
+        String query = "SELECT [jcr:path], [rep:facet(bar)], [rep:facet(:fulltext)], [rep:facet(function*lower*@foo)] " +
+                "FROM [nt:base] WHERE [cons] = 'val'";
+        assertEventually(() -> assertEquals(Map.of("m0", 1), facetsOf(executeQuery(query))));
+    }
+
+    @Test
+    public void secureFacets_onNodeName() throws Exception {
+        Node nodeName = indexNode.getNode("indexRules/nt:base/properties").addNode("nodeName");
+        nodeName.setProperty(PROP_NAME, PROPDEF_PROP_NODE_NAME);
+        nodeName.setProperty(PROP_PROPERTY_INDEX, true);
+        nodeName.setProperty(FACET_PROP, true);
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        Node par = allow(getOrCreateByPath("/parent", "oak:Unstructured", adminSession));
+        createDocumentNode(par, "doc1", "l0");
+        createDocumentNode(par, "doc2", "l0");
+        deny(createDocumentNode(par, "doc3", "l0"));
+        adminSession.save();
+
+        String query = "SELECT [jcr:path], [rep:facet(:nodeName)] FROM [nt:base] WHERE [cons] = 'val'";
+        assertEventually(() -> assertEquals(Map.of("doc1", 1, "doc2", 1), facetsOf(executeQuery(query))));
+    }
+
+    @Test
+    public void secureFacets_onNodeName_withPropertyReadDenied() throws Exception {
+        facetsOnNodeNameWithPropertyReadDenied(PROP_SECURE_FACETS_VALUE_SECURE);
+    }
+
+    @Test
+    public void statisticalFacets_onNodeName_withPropertyReadDenied() throws Exception {
+        // If dataset size is less than statistical sample size, exact count is returned.
+        facetsOnNodeNameWithPropertyReadDenied(PROP_SECURE_FACETS_VALUE_STATISTICAL);
+    }
+
+    private void facetsOnNodeNameWithPropertyReadDenied(String facetType) throws Exception {
+        Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
+        facetConfig.setProperty(PROP_SECURE_FACETS, facetType);
+        Node nodeName = indexNode.getNode("indexRules/nt:base/properties").addNode("nodeName");
+        nodeName.setProperty(PROP_NAME, PROPDEF_PROP_NODE_NAME);
+        nodeName.setProperty(PROP_PROPERTY_INDEX, true);
+        nodeName.setProperty(FACET_PROP, true);
+        indexNode.setProperty(PROP_REFRESH_DEFN, true);
+        adminSession.save();
+
+        Node par = allow(getOrCreateByPath("/parent", "oak:Unstructured", adminSession));
+        Node doc1 = createDocumentNode(par, "doc1", "l0");
+        Node doc2 = createDocumentNode(par, "doc2", "l0");
+        deny(createDocumentNode(par, "doc3", "l0"));
+        denyAllPropertiesReadExceptCons(doc1);
+        denyAllPropertiesReadExceptCons(doc2);
+        adminSession.save();
+
+        assertTrue(anonymousSession.nodeExists("/parent/doc1"));
+        assertTrue(anonymousSession.propertyExists("/parent/doc1/cons"));
+        assertFalse(anonymousSession.propertyExists("/parent/doc1/foo"));
+
+        String query = "SELECT [jcr:path], [rep:facet(:nodeName)] FROM [nt:base] WHERE [cons] = 'val'";
+        // If dataset size is less than statistical sample size, exact count is returned
+        assertEventually(() -> assertEquals(Map.of("doc1", 1, "doc2", 1), facetsOf(executeQuery(query))));
+    }
+
+    private void denyAllPropertiesReadExceptCons(Node node) throws RepositoryException {
+        AccessControlManager acMgr = adminSession.getAccessControlManager();
+        JackrabbitAccessControlList acl = AccessControlUtils.getAccessControlList(acMgr, node.getPath());
+        acl.addEntry(AccessControlUtils.getPrincipal(adminSession, "anonymous"),
+                AccessControlUtils.privilegesFromNames(acMgr, PrivilegeConstants.REP_READ_PROPERTIES), false);
+        Value consName = adminSession.getValueFactory().createValue("cons", PropertyType.NAME);
+        acl.addEntry(AccessControlUtils.getPrincipal(adminSession, "anonymous"),
+                AccessControlUtils.privilegesFromNames(acMgr, PrivilegeConstants.REP_READ_PROPERTIES), true,
+                Map.of(), Map.of(AccessControlConstants.REP_ITEM_NAMES, new Value[]{consName}));
+        acMgr.setPolicy(node.getPath(), acl);
+    }
+
     public void facetsWithMultiValueProperty(String facetType) throws Exception {
         Node facetConfig = getOrCreateByPath(indexNode.getPath() + "/" + FACETS, "nt:unstructured", adminSession);
         facetConfig.setProperty(PROP_SECURE_FACETS, facetType);
@@ -409,8 +669,21 @@ public abstract class FacetCommonTest extends AbstractJcrTest {
         return node;
     }
 
+    private void denyPropertyRead(Node node, String propertyName) throws RepositoryException {
+        AccessControlManager acMgr = adminSession.getAccessControlManager();
+        JackrabbitAccessControlList acl = AccessControlUtils.getAccessControlList(acMgr, node.getPath());
+        Value itemName = adminSession.getValueFactory().createValue(propertyName, PropertyType.NAME);
+        acl.addEntry(AccessControlUtils.getPrincipal(adminSession, "anonymous"),
+                AccessControlUtils.privilegesFromNames(acMgr, PrivilegeConstants.REP_READ_PROPERTIES), false,
+                Map.of(), Map.of(AccessControlConstants.REP_ITEM_NAMES, new Value[]{itemName}));
+        acMgr.setPolicy(node.getPath(), acl);
+    }
+
     private Map<String, Integer> getFacets(String path) {
-        QueryResult queryResult = getQueryResult(path);
+        return facetsOf(getQueryResult(path));
+    }
+
+    private Map<String, Integer> facetsOf(QueryResult queryResult) {
         long start = LOG_PERF.start("Getting the Facet Results...");
         FacetResult facetResult = new FacetResult(queryResult);
         LOG_PERF.end(start, -1, "Facet Results fetched");
@@ -426,7 +699,10 @@ public abstract class FacetCommonTest extends AbstractJcrTest {
         if (path != null) {
             pathCons = " AND ISDESCENDANTNODE('" + path + "')";
         }
-        String query = "SELECT [jcr:path], [rep:facet(foo)], [rep:facet(bar)], [rep:facet(baz)] FROM [nt:base] WHERE [cons] = 'val'" + pathCons;
+        return executeQuery("SELECT [jcr:path], [rep:facet(foo)], [rep:facet(bar)], [rep:facet(baz)] FROM [nt:base] WHERE [cons] = 'val'" + pathCons);
+    }
+
+    private QueryResult executeQuery(String query) {
         Query q;
         QueryResult queryResult;
         try {
