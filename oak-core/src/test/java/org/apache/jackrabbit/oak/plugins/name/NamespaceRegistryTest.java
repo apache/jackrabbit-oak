@@ -23,6 +23,7 @@ import org.apache.jackrabbit.oak.api.PropertyState;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.api.Tree;
 import org.apache.jackrabbit.oak.api.Type;
+import org.apache.jackrabbit.oak.namepath.impl.GlobalNameMapper;
 import org.apache.jackrabbit.oak.plugins.memory.PropertyBuilder;
 import org.apache.jackrabbit.oak.spi.security.OpenSecurityProvider;
 
@@ -49,6 +50,32 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 public class NamespaceRegistryTest {
+
+    @Test
+    public void rejectUnusablePrefixBeforeReplacingMapping() throws Exception {
+        try (ContentSession session = new Oak()
+                .with(new OpenSecurityProvider())
+                .with(new InitialContent())
+                .with(new NameValidatorProvider())
+                .with(new NamespaceEditorProvider())
+                .createContentSession()) {
+            Root root = session.getLatestRoot();
+            ReadWriteNamespaceRegistry registry = new TestNamespaceRegistry(root);
+            String uri = "urn:test:prefix";
+            registry.registerNamespace("1ns", uri);
+
+            String freshUri = "urn:test:fresh-prefix";
+            assertThrows(NamespaceException.class, () -> registry.registerNamespace("{}", freshUri));
+            assertThrows(NamespaceException.class, () -> registry.getPrefix(freshUri));
+
+            assertThrows(NamespaceException.class, () -> registry.registerNamespace("{}", uri));
+            assertThrows(NamespaceException.class, () -> registry.registerNamespace("{internal}", uri));
+            assertFalse(root.hasPendingChanges());
+            assertEquals("1ns", registry.getPrefix(uri));
+            assertEquals("1ns:item", new GlobalNameMapper(root).getOakNameOrNull("{" + uri + "}item"));
+            assertEquals("", registry.getPrefix(""));
+        }
+    }
 
     /**
      * Artificially apply inconsistencies to the namespace registry and test if the NamespaceRegistryModel

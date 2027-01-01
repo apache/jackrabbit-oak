@@ -25,6 +25,7 @@ import org.apache.jackrabbit.oak.api.CommitFailedException;
 import org.apache.jackrabbit.oak.api.PropertyState;
 import org.apache.jackrabbit.oak.api.Root;
 import org.apache.jackrabbit.oak.api.Tree;
+import org.apache.jackrabbit.oak.plugins.name.internal.NamespacePrefixValidator;
 import org.apache.jackrabbit.oak.spi.namespace.NamespaceConstants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,6 +85,10 @@ public abstract class ReadWriteNamespaceRegistry
         } else if (prefix.isEmpty() || uri.isEmpty()) {
             throw new NamespaceException(
                     "Cannot remap the default empty namespace");
+        }
+        // Reject prefixes that lookup would ignore before changing any mappings.
+        if (!NamespacePrefixValidator.isValidNonDefaultPrefix(prefix)) {
+            throw new NamespaceException("Not a valid namespace prefix: " + prefix);
         }
 
         PropertyState property = namespaces.getProperty(prefix);
