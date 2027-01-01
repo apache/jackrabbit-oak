@@ -96,6 +96,7 @@ import org.apache.jackrabbit.oak.spi.state.NodeStoreProvider;
 import org.apache.jackrabbit.oak.spi.state.RevisionGC;
 import org.apache.jackrabbit.oak.spi.state.RevisionGCMBean;
 import org.apache.jackrabbit.oak.spi.toggle.Feature;
+import org.apache.jackrabbit.oak.spi.toggle.FeatureToggle;
 import org.apache.jackrabbit.oak.spi.whiteboard.AbstractServiceTracker;
 import org.apache.jackrabbit.oak.spi.whiteboard.Registration;
 import org.apache.jackrabbit.oak.spi.whiteboard.Tracker;
@@ -304,7 +305,6 @@ public class DocumentNodeStoreService {
         closer = Closer.create();
         this.config = DocumentNodeStoreServiceConfiguration.create(context,
                 configurationAdmin, preset.configuration, config);
-        this.context = context;
         whiteboard = new OsgiWhiteboard(context.getBundleContext());
         executor = new WhiteboardExecutor();
         executor.start(whiteboard);
@@ -314,8 +314,23 @@ public class DocumentNodeStoreService {
         docStoreAvoidMergeLockFeature = Feature.newFeature(FT_NAME_AVOID_MERGE_LOCK, whiteboard);
         prevNoPropCacheFeature = Feature.newFeature(FT_NAME_PREV_NO_PROP_CACHE, whiteboard);
         legacyUnresolvedLastRevFeature = Feature.newFeature(FT_NAME_LEGACY_UNRESOLVED_LAST_REV, whiteboard);
-
-        registerNodeStoreIfPossible();
+        // Preserve the selected opt-in across the restart needed to change cache implementations.
+        addRegistration(whiteboard.register(FeatureToggle.class,
+                new FeatureToggle(DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE,
+                        DocumentNodeStoreBuilder.FT_CAFFEINE_CACHE_ENABLED),
+                Collections.emptyMap()));
+        // Dependency bindings treat a non-null context as readiness to start the store.
+        this.context = context;
+        try {
+            registerNodeStoreIfPossible();
+        } catch (Exception e) {
+            try {
+                closer.close();
+            } catch (IOException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
     }
 
     private void registerNodeStoreIfPossible() throws IOException {
