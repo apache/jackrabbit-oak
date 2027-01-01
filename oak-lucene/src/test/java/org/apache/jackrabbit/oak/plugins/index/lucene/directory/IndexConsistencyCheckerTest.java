@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.util.List;
 
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.io.input.NullInputStream;
 import org.apache.jackrabbit.oak.InitialContentHelper;
 import org.apache.jackrabbit.oak.api.Blob;
 import org.apache.jackrabbit.oak.api.Type;
@@ -54,8 +55,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class IndexConsistencyCheckerTest {
+
+    private static final long LARGE_BLOB_SIZE = Integer.MAX_VALUE + 1L;
 
     private final NodeState rootState = InitialContentHelper.INITIAL_CONTENT;
     private final NodeBuilder idx = new LuceneIndexDefinitionBuilder().build().builder();
@@ -113,6 +118,42 @@ public class IndexConsistencyCheckerTest {
         assertEquals(1, result.invalidBlobIds.size());
 
         dumpResult(result);
+    }
+
+    @Test
+    public void validLargeBlob() throws IOException {
+        Result result = checkLargeBlob(LARGE_BLOB_SIZE);
+
+        assertTrue(result.clean);
+        assertFalse(result.missingBlobs);
+        assertFalse(result.blobSizeMismatch);
+        assertEquals(LARGE_BLOB_SIZE, result.binaryPropSize);
+    }
+
+    @Test
+    public void largeBlobWithSizeMismatch() throws IOException {
+        Result result = checkLargeBlob(LARGE_BLOB_SIZE + 1);
+
+        assertFalse(result.clean);
+        assertFalse(result.missingBlobs);
+        assertTrue(result.blobSizeMismatch);
+        assertEquals(1, result.invalidBlobIds.size());
+        assertEquals(LARGE_BLOB_SIZE, result.invalidBlobIds.get(0).actualSize);
+        assertEquals(LARGE_BLOB_SIZE + 1, result.invalidBlobIds.get(0).expectedSize);
+        assertEquals(LARGE_BLOB_SIZE, result.binaryPropSize);
+    }
+
+    private Result checkLargeBlob(long declaredLength) throws IOException {
+        Blob blob = mock(Blob.class);
+        when(blob.getContentIdentity()).thenReturn("large");
+        when(blob.length()).thenReturn(declaredLength);
+        when(blob.getNewStream()).thenAnswer(invocation -> new NullInputStream(LARGE_BLOB_SIZE));
+        idx.child(":index").setProperty("foo", blob);
+
+        NodeBuilder builder = EMPTY_NODE.builder();
+        builder.setChildNode("a", idx.getNodeState());
+        return new IndexConsistencyChecker(builder.getNodeState(), "/a", temporaryFolder.getRoot())
+                .check(Level.BLOBS_ONLY);
     }
 
     @Test

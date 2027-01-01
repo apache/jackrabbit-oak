@@ -391,7 +391,7 @@ public class IndexConsistencyChecker {
             CountingInputStream cis = new CountingInputStream(is);
             IOUtils.copyLarge(cis, OutputStream.nullOutputStream());
 
-            if (cis.getCount() != blob.length()){
+            if (cis.getByteCount() != blob.length()){
                 String msg = String.format("Invalid blob %s. Length mismatch - expected ${%d} -> found ${%d}",
                         blobPath, blob.length(), cis.getByteCount());
                 result.invalidBlobIds.add(new FileSizeStatus(blobPath, cis.getByteCount(), blob.length()));
