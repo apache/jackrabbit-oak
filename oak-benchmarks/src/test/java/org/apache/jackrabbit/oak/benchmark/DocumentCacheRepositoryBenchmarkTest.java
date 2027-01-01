@@ -69,6 +69,28 @@ public class DocumentCacheRepositoryBenchmarkTest {
         }
     }
 
+    /** The prefill overfills the node cache, so the policy has evicted before the benchmark data is written. */
+    @Test
+    public void prefillEvicts() {
+        DocumentNodeStore store = DocumentNodeStoreBuilder.newDocumentNodeStoreBuilder()
+                .setDocumentStore(new MemoryDocumentStore()).setAsyncDelay(0).memoryCacheSize(1024 * 1024).build();
+        try {
+            Assert.assertTrue(DocumentCacheRepositoryBenchmark.prefillNodeCache(store, 1) > 0);
+            Assert.assertTrue(store.getNodeCache().stats().evictionCount() > 0);
+            Assert.assertTrue(store.getRoot().exists());
+        } finally {
+            store.dispose();
+        }
+    }
+
+    /** Point reads hit every populated node after the prefill. */
+    @Test
+    public void pointReadsHitAfterPrefill() {
+        Result result = DocumentCacheRepositoryBenchmark.runScenario(policy(), Scenario.POINT_READ, 100, 500, 16, 1, false);
+        Assert.assertEquals(0, result.nodeStats().evictionCount());
+        Assert.assertEquals(1.0, result.nodeStats().hitRate(), 0.0);
+    }
+
     /** Scanning the partial final group checks its exact size and detects a missing child. */
     @Test
     public void childrenScanChecksThePartialFinalGroup() throws Exception {
