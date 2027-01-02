@@ -32,7 +32,9 @@ import org.apache.jackrabbit.oak.spi.security.SecurityProvider;
 import org.apache.jackrabbit.oak.spi.security.authentication.AuthInfoImpl;
 import org.apache.jackrabbit.oak.spi.security.authentication.LoginContext;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -63,6 +65,9 @@ class ContentSessionImpl implements ContentSession {
      */
     private boolean live = true;
 
+    @Nullable
+    private final AtomicBoolean earlyIndexAuthorizationValidation;
+
     public ContentSessionImpl(@NotNull LoginContext loginContext,
                               @NotNull SecurityProvider securityProvider,
                               @NotNull String workspaceName,
@@ -70,6 +75,18 @@ class ContentSessionImpl implements ContentSession {
                               @NotNull CommitHook hook,
                               QueryEngineSettings queryEngineSettings,
                               @NotNull QueryIndexProvider indexProvider) {
+        this(loginContext, securityProvider, workspaceName, store, hook, queryEngineSettings, indexProvider, null);
+    }
+
+    public ContentSessionImpl(@NotNull LoginContext loginContext,
+                              @NotNull SecurityProvider securityProvider,
+                              @NotNull String workspaceName,
+                              @NotNull NodeStore store,
+                              @NotNull CommitHook hook,
+                              QueryEngineSettings queryEngineSettings,
+                              @NotNull QueryIndexProvider indexProvider,
+                              @Nullable AtomicBoolean earlyIndexAuthorizationValidation) {
+        this.earlyIndexAuthorizationValidation = earlyIndexAuthorizationValidation;
         this.loginContext = loginContext;
         this.securityProvider = securityProvider;
         this.workspaceName = workspaceName;
@@ -102,7 +119,7 @@ class ContentSessionImpl implements ContentSession {
     public Root getLatestRoot() {
         checkLive();
         return new MutableRoot(store, hook, workspaceName, loginContext.getSubject(),
-                securityProvider, queryEngineSettings, indexProvider, this);
+                securityProvider, queryEngineSettings, indexProvider, this, earlyIndexAuthorizationValidation);
     }
 
     //-----------------------------------------------------------< Closable >---

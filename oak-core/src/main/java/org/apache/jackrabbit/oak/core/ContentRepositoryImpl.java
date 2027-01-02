@@ -98,6 +98,11 @@ import org.apache.jackrabbit.oak.spi.security.principal.PrincipalConfiguration;
 import org.apache.jackrabbit.oak.spi.security.privilege.PrivilegeConfiguration;
 import org.apache.jackrabbit.oak.spi.security.user.UserConfiguration;
 import org.apache.jackrabbit.oak.spi.state.NodeStore;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.jackrabbit.oak.spi.toggle.FeatureToggle;
+import org.apache.jackrabbit.oak.spi.whiteboard.Registration;
+import org.apache.jackrabbit.oak.spi.whiteboard.Whiteboard;
 import org.apache.jackrabbit.oak.spi.descriptors.GenericDescriptors;
 import org.apache.jackrabbit.oak.OakVersion;
 import org.jetbrains.annotations.NotNull;
@@ -116,6 +121,25 @@ public class ContentRepositoryImpl implements ContentRepository, Closeable {
     private final QueryIndexProvider indexProvider;
     private final QueryEngineSettings queryEngineSettings;
     private final Descriptors baseDescriptors;
+
+    public static final String INDEX_AUTH_PREFLIGHT = "oak.index.auth.preflight";
+
+    /**
+     * System property to start with {@link #FT_OAK_12606} disabled (default {@code false}).
+     */
+    static final String PROP_DISABLE_EARLY_INDEX_AUTHORIZATION_VALIDATION = "oak.disableEarlyIndexAuthorizationValidation";
+
+    /**
+     * Name of the feature toggle for the early index authorization validation (enabled by default).
+     * Disabling it removes a security protection.
+     */
+    static final String FT_OAK_12606 = "FT_OAK-12606";
+
+    @NotNull
+    private final AtomicBoolean earlyIndexAuthorizationValidation;
+
+    @Nullable
+    private final Registration earlyIndexAuthorizationValidationReg;
 
     private GenericDescriptors descriptors;
     
@@ -137,6 +161,18 @@ public class ContentRepositoryImpl implements ContentRepository, Closeable {
                                  @Nullable QueryIndexProvider indexProvider,
                                  @NotNull SecurityProvider securityProvider,
                                  @Nullable Descriptors baseDescriptors) {
+        this(nodeStore, commitHook, defaultWorkspaceName, queryEngineSettings, indexProvider,
+                securityProvider, baseDescriptors, null);
+    }
+
+    public ContentRepositoryImpl(@NotNull NodeStore nodeStore,
+                                 @NotNull CommitHook commitHook,
+                                 @NotNull String defaultWorkspaceName,
+                                 QueryEngineSettings queryEngineSettings,
+                                 @Nullable QueryIndexProvider indexProvider,
+                                 @NotNull SecurityProvider securityProvider,
+                                 @Nullable Descriptors baseDescriptors,
+                                 @Nullable Whiteboard whiteboard) {
         this.nodeStore = requireNonNull(nodeStore);
         this.commitHook = requireNonNull(commitHook);
         this.defaultWorkspaceName = requireNonNull(defaultWorkspaceName);
@@ -144,6 +180,13 @@ public class ContentRepositoryImpl implements ContentRepository, Closeable {
         this.queryEngineSettings = queryEngineSettings != null ? queryEngineSettings : new QueryEngineSettings();
         this.indexProvider = indexProvider != null ? indexProvider : new CompositeQueryIndexProvider();
         this.baseDescriptors = baseDescriptors;
+        this.earlyIndexAuthorizationValidation = new AtomicBoolean(
+                !Boolean.getBoolean(PROP_DISABLE_EARLY_INDEX_AUTHORIZATION_VALIDATION));
+        this.earlyIndexAuthorizationValidationReg = whiteboard == null ? null
+                : whiteboard.register(FeatureToggle.class,
+                        new FeatureToggle(FT_OAK_12606,
+                                this.earlyIndexAuthorizationValidation),
+                        Collections.emptyMap());
     }
 
     @NotNull
@@ -164,7 +207,7 @@ public class ContentRepositoryImpl implements ContentRepository, Closeable {
         loginContext.login();
 
         return new ContentSessionImpl(loginContext, securityProvider, workspaceName, nodeStore,
-                commitHook, queryEngineSettings, indexProvider);
+                commitHook, queryEngineSettings, indexProvider, earlyIndexAuthorizationValidation);
     }
 
     @NotNull
@@ -178,7 +221,9 @@ public class ContentRepositoryImpl implements ContentRepository, Closeable {
 
     @Override
     public void close() throws IOException {
-
+        if (earlyIndexAuthorizationValidationReg != null) {
+            earlyIndexAuthorizationValidationReg.unregister();
+        }
     }
     
     @SuppressWarnings("deprecation")
