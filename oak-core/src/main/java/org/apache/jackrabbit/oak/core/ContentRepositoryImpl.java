@@ -117,6 +117,14 @@ public class ContentRepositoryImpl implements ContentRepository, Closeable {
     private final QueryEngineSettings queryEngineSettings;
     private final Descriptors baseDescriptors;
 
+    public static final String INDEX_AUTH_PREFLIGHT = "oak.index.auth.preflight";
+
+    /**
+     * System property to disable the early index authorization validation (default {@code false}).
+     * Disabling it removes a security protection.
+     */
+    static final String PROP_DISABLE_EARLY_INDEX_AUTHORIZATION_VALIDATION = "oak.disableEarlyIndexAuthorizationValidation";
+
     private GenericDescriptors descriptors;
     
     /**
