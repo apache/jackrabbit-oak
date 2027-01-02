@@ -35,18 +35,32 @@ import org.apache.jackrabbit.oak.plugins.document.memory.MemoryDocumentStore;
 import org.apache.jackrabbit.oak.spi.state.NodeBuilder;
 import org.apache.jackrabbit.oak.spi.toggle.Feature;
 import org.apache.jackrabbit.oak.stats.Clock;
-import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
+import org.junit.runners.model.Statement;
 
 @RunWith(Parameterized.class)
 public class CollisionRollbackTest {
 
-    @Rule
+    // Close the fixture after the builder rule disposes the node stores.
+    @Rule(order = 0)
+    public final TestRule disposeFixture = (base, description) -> new Statement() {
+        @Override
+        public void evaluate() throws Throwable {
+            try {
+                base.evaluate();
+            } finally {
+                fixture.dispose();
+            }
+        }
+    };
+
+    @Rule(order = 1)
     public DocumentMKBuilderProvider builderProvider = new DocumentMKBuilderProvider();
 
     private Clock clock;
@@ -83,13 +97,6 @@ public class CollisionRollbackTest {
         ClusterNodeInfo.setClock(clock);
         store = new FailingDocumentStore(new MemoryDocumentStore());
         ns = createDocumentNodeStore(0);
-    }
-
-    @After
-    public void after() throws Exception {
-        if (fixture != null) {
-            fixture.dispose();
-        }
     }
 
     @AfterClass

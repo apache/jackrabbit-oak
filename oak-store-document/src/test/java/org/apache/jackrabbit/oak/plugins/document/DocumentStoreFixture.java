@@ -20,7 +20,6 @@ import static org.apache.jackrabbit.oak.commons.testing.FixturesHelper.Fixture.D
 import static org.apache.jackrabbit.oak.commons.testing.FixturesHelper.Fixture.DOCUMENT_NS;
 import static org.apache.jackrabbit.oak.commons.testing.FixturesHelper.Fixture.DOCUMENT_RDB;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.sql.Connection;
 import java.util.ArrayList;
@@ -168,23 +167,23 @@ public abstract class DocumentStoreFixture {
 
     public static class RDBFixture extends DocumentStoreFixture {
 
-        DataSource dataSource;
-        DocumentStore store1, store2;
-        String name;
-        RDBOptions options = new RDBOptions().tablePrefix(TABLEPREFIX).dropTablesOnClose(true);
+        private final String name;
+        private final String url;
+        private final String username;
+        private final String password;
+        private RDBDataSourceWrapper dataSource;
+        private RDBOptions options = new RDBOptions().tablePrefix(TABLEPREFIX).dropTablesOnClose(true);
 
         public RDBFixture() {
             // default RDB fixture
             this("RDB-H2(file)", "jdbc:h2:file:./target/ds-test2", "sa", "");
         }
 
-        public RDBFixture(String name, String url, String username, String passwd) {
+        public RDBFixture(String name, String url, String username, String password) {
             this.name = name;
-            try {
-                dataSource = new RDBDataSourceWrapper(RDBDataSourceFactory.forJdbcUrl(url, username, passwd));
-            } catch (Exception ex) {
-                LOG.info("Database instance not available at {} because of '{}', skipping tests...", url, ex.getMessage());
-            }
+            this.url = url;
+            this.username = username;
+            this.password = password;
         }
 
         public RDBFixture(String name, RDBTestPropSupplier db) {
@@ -198,45 +197,43 @@ public abstract class DocumentStoreFixture {
 
         @Override
         public DocumentStore createDocumentStore(DocumentMK.Builder builder) {
-            if (builder.getClusterId() == 1) {
-                store1 = new RDBDocumentStore(dataSource, builder, options);
-                return store1;
-            } else if (builder.getClusterId() == 2) {
-                store2 = new RDBDocumentStore(dataSource, builder, options);
-                return store2;
-            } else {
+            int clusterId = builder.getClusterId();
+            if (clusterId != 1 && clusterId != 2) {
                 throw new RuntimeException("expect clusterId == 1 or == 2");
             }
+            return new RDBDocumentStore(getRDBDataSource(), builder, options);
         }
 
         @Override
         public boolean isAvailable() {
-            if (dataSource == null) {
+            try (RDBConnectionHandler ch = new RDBConnectionHandler(getRDBDataSource());
+                    Connection c = ch.getRWConnection()) {
+                ch.closeConnection(c);
+                return true;
+            } catch (Throwable t) {
+                LOG.info("Datasource failure for {} because of {}, skipping tests...", name,
+                        t.getMessage() == null ? t : t.getMessage());
                 return false;
-            } else {
-                try (RDBConnectionHandler ch = new RDBConnectionHandler(dataSource); Connection c = ch.getRWConnection()) {
-                    ch.closeConnection(c);
-                    return true;
-                } catch (Throwable t) {
-                    LOG.info("Datasource failure for {} because of {}, skipping tests...", name,
-                            t.getMessage() == null ? t : t.getMessage());
-                    return false;
-                }
             }
         }
 
         @Override
-        public DataSource getRDBDataSource() {
+        public synchronized DataSource getRDBDataSource() {
+            if (dataSource == null) {
+                dataSource = new RDBDataSourceWrapper(RDBDataSourceFactory.forJdbcUrl(url, username, password));
+            }
             return dataSource;
         }
 
+        /** Closes the pool so the next setup creates a fresh one. */
         @Override
-        public void dispose() {
-            if (dataSource instanceof Closeable) {
+        public synchronized void dispose() {
+            if (dataSource != null) {
                 try {
-                    ((Closeable)dataSource).close();
-                }
-                catch (IOException ignored) {
+                    dataSource.close();
+                } catch (IOException ignored) {
+                } finally {
+                    dataSource = null;
                 }
             }
         }
