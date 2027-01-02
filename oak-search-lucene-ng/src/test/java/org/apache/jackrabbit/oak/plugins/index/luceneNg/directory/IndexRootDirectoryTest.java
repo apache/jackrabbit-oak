@@ -20,6 +20,7 @@ package org.apache.jackrabbit.oak.plugins.index.luceneNg.directory;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -63,6 +64,36 @@ public class IndexRootDirectoryTest {
         assertEquals(f2, f3);
 
         assertEquals(2, f2.getParentFile().list().length);
+    }
+
+    @Test
+    public void pathBearingUidStaysInsideIndexRoot() throws Exception {
+        for (String uid : new String[]{"1/../../escape", "..", "a/b", "", "a b", "\u0661"}) {
+            File outer = Files.createTempDirectory(tempDir, "outer").toFile();
+            File indexRoot = new File(outer, "root");
+            assertTrue(indexRoot.mkdir());
+            IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
+            String existing = IndexRootDirectory.getIndexFolderBaseName("/a") + "-1";
+            assertTrue(new File(indexRoot, existing).mkdir());
+            builder = EMPTY_NODE.builder();
+            builder.child(":status").setProperty("uid", uid);
+            assertThrows(IOException.class, () -> rootDir.getIndexDir(getDefn(), "/a", "default"), uid);
+            assertArrayEquals(new String[]{existing}, indexRoot.list(), uid);
+            assertArrayEquals(new String[0], new File(indexRoot, existing).list(), uid);
+            assertArrayEquals(new String[]{"root"}, outer.list(), uid);
+        }
+    }
+
+    @Test
+    public void validUidProducesExpectedFolder() throws Exception {
+        File outer = Files.createTempDirectory(tempDir, "outer").toFile();
+        File indexRoot = new File(outer, "root");
+        assertTrue(indexRoot.mkdir());
+        IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
+        builder = EMPTY_NODE.builder();
+        builder.child(":status").setProperty("uid", "12");
+        File indexDir = rootDir.getIndexDir(getDefn(), "/a", "default");
+        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), indexDir.getParentFile());
     }
 
     @Test

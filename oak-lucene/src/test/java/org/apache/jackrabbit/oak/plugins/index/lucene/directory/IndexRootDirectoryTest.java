@@ -209,6 +209,38 @@ public class IndexRootDirectoryTest {
         assertTrue(fa0.exists());
     }
 
+    @Test
+    public void pathBearingUidStaysInsideIndexRoot() throws Exception {
+        for (String uid : new String[]{"1/../../escape", "..", "a/b", "", "a b", "\u0661"}) {
+            File outer = temporaryFolder.newFolder();
+            File indexRoot = new File(outer, "root");
+            assertTrue(indexRoot.mkdir());
+            IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
+            assertTrue(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-1").mkdir());
+            assertTrue(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-a").mkdir());
+
+            builder = EMPTY_NODE.builder();
+            builder.child(":status").setProperty("uid", uid);
+            LuceneIndexDefinition defn = getDefn();
+            assertThrows(uid, IOException.class, () -> rootDir.getIndexDir(defn, "/a", "default"));
+            assertArrayEquals(uid, new String[]{"root"}, outer.list());
+            assertEquals(uid, 0, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-1").list().length);
+            assertEquals(uid, 0, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-a").list().length);
+        }
+    }
+
+    @Test
+    public void validUidProducesExpectedFolder() throws Exception {
+        File outer = temporaryFolder.newFolder();
+        File indexRoot = new File(outer, "root");
+        assertTrue(indexRoot.mkdir());
+        IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
+        builder = EMPTY_NODE.builder();
+        builder.child(":status").setProperty("uid", "12");
+        File indexDir = rootDir.getIndexDir(getDefn(), "/a", "default");
+        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), indexDir.getParentFile());
+    }
+
     private NodeBuilder resetBuilder() {
         builder = EMPTY_NODE.builder();
         return builder;
