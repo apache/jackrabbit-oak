@@ -211,6 +211,47 @@ public class IndexRootDirectoryTest {
         assertTrue(fa0.exists());
     }
 
+    @Test
+    public void pathBearingUidStaysInsideIndexRoot() throws Exception {
+        for (String uid : new String[]{"1/../../escape", "..", "a/b", "", "a b", "\u0661"}) {
+            File outer = temporaryFolder.newFolder();
+            File indexRoot = new File(outer, "root");
+            assertTrue(indexRoot.mkdir());
+            IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
+            assertTrue(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-1").mkdir());
+            assertTrue(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-a").mkdir());
+
+            builder = EMPTY_NODE.builder();
+            builder.child(":status").setProperty("uid", uid);
+            LuceneIndexDefinition defn = getDefn();
+            assertIOE(uid, rootDir, defn);
+            assertArrayEquals(uid, new String[]{"root"}, outer.list());
+            assertTrue(uid, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-1").list().length == 0);
+            assertTrue(uid, new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-a").list().length == 0);
+        }
+    }
+
+    private static void assertIOE(String msg, IndexRootDirectory rootDir, LuceneIndexDefinition defn) {
+        try {
+            rootDir.getIndexDir(defn, "/a", "default");
+            fail(msg + ": expected IOException");
+        } catch (IOException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void validUidProducesExpectedFolder() throws Exception {
+        File outer = temporaryFolder.newFolder();
+        File indexRoot = new File(outer, "root");
+        assertTrue(indexRoot.mkdir());
+        IndexRootDirectory rootDir = new IndexRootDirectory(indexRoot);
+        builder = EMPTY_NODE.builder();
+        builder.child(":status").setProperty("uid", "12");
+        File dir = rootDir.getIndexDir(getDefn(), "/a", "default");
+        assertEquals(new File(indexRoot, IndexRootDirectory.getIndexFolderBaseName("/a") + "-12"), dir.getParentFile());
+    }
+
     private NodeBuilder resetBuilder() {
         builder = EMPTY_NODE.builder();
         return builder;
