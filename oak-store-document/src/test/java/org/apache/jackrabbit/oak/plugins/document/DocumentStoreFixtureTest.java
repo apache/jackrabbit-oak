@@ -16,6 +16,8 @@
  */
 package org.apache.jackrabbit.oak.plugins.document;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.UUID;
 
 import javax.sql.DataSource;
@@ -24,7 +26,9 @@ import org.apache.jackrabbit.oak.plugins.document.DocumentStoreFixture.RDBFixtur
 import org.junit.Test;
 
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /** Tests the lifecycle of {@link DocumentStoreFixture.RDBFixture}. */
 public class DocumentStoreFixtureTest {
@@ -35,6 +39,12 @@ public class DocumentStoreFixtureTest {
                 "RDB-H2", "jdbc:h2:mem:" + UUID.randomUUID(), "sa", "");
 
         DataSource first = runFixtureCycle(fixture);
+        assertThrows(SQLException.class, () -> {
+            try (Connection ignored = first.getConnection()) {
+                fail("The retired pool accepted a connection request");
+            }
+        });
+
         DataSource second = runFixtureCycle(fixture);
 
         assertNotSame(first, second);
