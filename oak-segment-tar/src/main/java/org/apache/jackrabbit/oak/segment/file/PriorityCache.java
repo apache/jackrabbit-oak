@@ -72,6 +72,7 @@ public class PriorityCache<K, V> {
     private final LongAdder loadExceptionCount = new LongAdder();
     private final LongAdder evictionCount = new LongAdder();
     private final LongAdder size = new LongAdder();
+    private final LongAdder pendingHits = new LongAdder();
 
     private static class Segment extends ReentrantLock {}
 
@@ -215,6 +216,27 @@ public class PriorityCache<K, V> {
     private Segment getSegment(int index) {
         int entriesPerSegment = entries.length / segments.length;
         return segments[index / entriesPerSegment];
+    }
+
+    /**
+     * @return  the maximum number of mappings in this cache.
+     */
+    public int capacity() {
+        return entries.length;
+    }
+
+    /**
+     * @return  the estimated heap weight of a mapping from {@code key} to {@code value}.
+     */
+    public int weigh(@NotNull K key, @NotNull V value) {
+        return weigher.weigh(key, value);
+    }
+
+    /**
+     * Counts a lookup that missed this cache, but found an entry staged for it, as a hit.
+     */
+    public void pendingHit() {
+        pendingHits.increment();
     }
 
     /**
@@ -401,7 +423,8 @@ public class PriorityCache<K, V> {
      */
     @NotNull
     public CacheStatsSnapshot getStats() {
-        return new CacheStatsSnapshot(hitCount.sum(), missCount.sum(), loadCount.sum(),
+        long pending = pendingHits.sum();
+        return new CacheStatsSnapshot(hitCount.sum() + pending, missCount.sum() - pending, loadCount.sum(),
                 loadExceptionCount.sum(), 0, evictionCount.sum());
     }
 

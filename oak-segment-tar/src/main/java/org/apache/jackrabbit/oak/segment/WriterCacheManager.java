@@ -27,11 +27,13 @@ import java.util.Iterator;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.apache.jackrabbit.oak.api.jmx.CacheStatsMBean;
 import org.apache.jackrabbit.oak.cache.api.CacheStatsSnapshot;
 import org.apache.jackrabbit.oak.commons.collections.IteratorUtils;
+import org.apache.jackrabbit.oak.commons.properties.SystemPropertySupplier;
 import org.apache.jackrabbit.oak.segment.file.PriorityCache;
 import org.apache.jackrabbit.oak.stats.CounterStats;
 import org.apache.jackrabbit.oak.stats.StatisticsProvider;
@@ -48,6 +50,26 @@ import org.jetbrains.annotations.Nullable;
  * avoids records old generations being reused.
  */
 public abstract class WriterCacheManager {
+
+    static final String PREVENT_DEDUPLICATION_FORWARD_REFERENCES =
+            "oak.segmentNodeStore.preventDeduplicationForwardReferences";
+
+    @Nullable
+    private final PendingSegmentTracker pendingSegments;
+
+    protected WriterCacheManager() {
+        this(Boolean.TRUE.equals(SystemPropertySupplier.create(PREVENT_DEDUPLICATION_FORWARD_REFERENCES, true).get())
+                ? new PendingSegmentTracker() : null);
+    }
+
+    private WriterCacheManager(@Nullable PendingSegmentTracker pendingSegments) {
+        this.pendingSegments = pendingSegments;
+    }
+
+    @Nullable
+    final PendingSegmentTracker pendingSegments() {
+        return pendingSegments;
+    }
 
     /**
      * Default size of the string cache, used as default for OSGi config.
@@ -104,6 +126,37 @@ public abstract class WriterCacheManager {
      */
     @NotNull
     public abstract Cache<String, RecordId> getNodeCache(int generation);
+
+    Cache<String, RecordId> getStringCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+        return stagingCache(generation, () -> getStringCache(generation), PendingSegmentTracker.Kind.STRING,
+                canReusePending);
+    }
+
+    Cache<Template, RecordId> getTemplateCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+        return stagingCache(generation, () -> getTemplateCache(generation), PendingSegmentTracker.Kind.TEMPLATE,
+                canReusePending);
+    }
+
+    Cache<String, RecordId> getNodeCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+        return stagingCache(generation, () -> getNodeCache(generation), PendingSegmentTracker.Kind.NODE,
+                canReusePending);
+    }
+
+    private <K> Cache<K, RecordId> stagingCache(int generation, Supplier<Cache<K, RecordId>> cache,
+            PendingSegmentTracker.Kind kind, @Nullable Predicate<SegmentId> canReusePending) {
+        if (pendingSegments == null || canReusePending == null) {
+            return cache.get();
+        }
+        return pendingSegments.stagingCache(generation, cache, kind, canReusePending);
+    }
+
+    final long staged(PendingSegmentTracker.Kind kind) {
+        return pendingSegments == null ? 0 : pendingSegments.staged(kind);
+    }
+
+    final long stagedWeight(PendingSegmentTracker.Kind kind) {
+        return pendingSegments == null ? 0 : pendingSegments.stagedWeight(kind);
+    }
 
     /**
      * Enable access statistics for this cache. The instance returned by from
@@ -167,7 +220,9 @@ public abstract class WriterCacheManager {
         private final RecordCache<String> stringCache = newRecordCache(0);
         private final RecordCache<Template> templateCache = newRecordCache(0);
 
-        private Empty() {}
+        private Empty() {
+            super(null);
+        }
 
         /**
          * @return  empty cache of size 0
@@ -331,25 +386,44 @@ public abstract class WriterCacheManager {
                 public RecordId get(@NotNull String stableId) {
                     return nodeCache().get(stableId, generation);
                 }
+
+                @Override
+                public int capacity() {
+                    return nodeCache().capacity();
+                }
+
+                @Override
+                public int weigh(@NotNull String stableId, @NotNull RecordId recordId) {
+                    return nodeCache().weigh(stableId, recordId);
+                }
+
+                @Override
+                public void pendingHit() {
+                    nodeCache().pendingHit();
+                }
             };
         }
 
         @Nullable
         @Override
         public CacheStatsMBean getStringCacheStats() {
-            return new RecordCacheStats("String deduplication cache stats",
-                    accumulateRecordCacheStats(stringCaches),
-                    accumulateRecordCacheSizes(stringCaches),
-                    accumulateRecordCacheWeights(stringCaches));
+            return recordCacheStats("String deduplication cache stats", stringCaches,
+                    PendingSegmentTracker.Kind.STRING);
         }
 
         @Nullable
         @Override
         public CacheStatsMBean getTemplateCacheStats() {
-            return new RecordCacheStats("Template deduplication cache stats",
-                    accumulateRecordCacheStats(templateCaches),
-                    accumulateRecordCacheSizes(templateCaches),
-                    accumulateRecordCacheWeights(templateCaches));
+            return recordCacheStats("Template deduplication cache stats", templateCaches,
+                    PendingSegmentTracker.Kind.TEMPLATE);
+        }
+
+        private <T> RecordCacheStats recordCacheStats(String name, Iterable<RecordCache<T>> caches,
+                PendingSegmentTracker.Kind kind) {
+            LongSupplier sizes = accumulateRecordCacheSizes(caches);
+            LongSupplier weights = accumulateRecordCacheWeights(caches);
+            return new RecordCacheStats(name, accumulateRecordCacheStats(caches),
+                    () -> sizes.getAsLong() + staged(kind), () -> weights.getAsLong() + stagedWeight(kind));
         }
 
         @NotNull
@@ -365,7 +439,7 @@ public abstract class WriterCacheManager {
         }
 
         @NotNull
-        public static <T> Supplier<Long> accumulateRecordCacheSizes(
+        public static <T> LongSupplier accumulateRecordCacheSizes(
                 final Iterable<RecordCache<T>> caches) {
             return () -> {
                 long size = 0;
@@ -377,7 +451,7 @@ public abstract class WriterCacheManager {
         }
 
         @NotNull
-        public static <T> Supplier<Long> accumulateRecordCacheWeights(
+        public static <T> LongSupplier accumulateRecordCacheWeights(
                 final Iterable<RecordCache<T>> caches) {
             return () -> {
                 long size = 0;
@@ -393,8 +467,8 @@ public abstract class WriterCacheManager {
         public CacheStatsMBean getNodeCacheStats() {
             return new RecordCacheStats("Node deduplication cache stats",
                     () -> nodeCache().getStats(),
-                    () -> nodeCache().size(),
-                    () -> nodeCache().estimateCurrentWeight());
+                    () -> nodeCache().size() + staged(PendingSegmentTracker.Kind.NODE),
+                    () -> nodeCache().estimateCurrentWeight() + stagedWeight(PendingSegmentTracker.Kind.NODE));
         }
 
         /**
@@ -402,6 +476,15 @@ public abstract class WriterCacheManager {
          * @param generations
          */
         protected final void evictCaches(Predicate<Integer> generations) {
+            PendingSegmentTracker pending = pendingSegments();
+            if (pending == null) {
+                purgePublished(generations);
+            } else {
+                pending.evict(generations::test, () -> purgePublished(generations));
+            }
+        }
+
+        private void purgePublished(Predicate<Integer> generations) {
             stringCaches.evictGenerations(generations);
             templateCaches.evictGenerations(generations);
             nodeCache().purgeGenerations(generations);
@@ -450,6 +533,7 @@ public abstract class WriterCacheManager {
                 @NotNull String name,
                 @NotNull StatisticsProvider statisticsProvider,
                 @NotNull WriterCacheManager delegate) {
+            super(delegate.pendingSegments);
             this.delegate = delegate;
             this.stringAccessCount = statisticsProvider.getCounterStats(
                     "oak.segment.string-deduplication-cache-" + name + ".access-count", StatsOptions.DEFAULT);
@@ -475,7 +559,12 @@ public abstract class WriterCacheManager {
         @NotNull
         @Override
         public Cache<String, RecordId> getStringCache(int generation) {
-            return new CacheAccessTracker<>(delegate.getStringCache(generation),
+            return getStringCache(generation, null);
+        }
+
+        @Override
+        Cache<String, RecordId> getStringCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+            return new CacheAccessTracker<>(delegate.getStringCache(generation, canReusePending),
                     stringAccessCount, stringMissCount);
         }
 
@@ -489,7 +578,12 @@ public abstract class WriterCacheManager {
         @NotNull
         @Override
         public Cache<Template, RecordId> getTemplateCache(int generation) {
-            return new CacheAccessTracker<>(delegate.getTemplateCache(generation),
+            return getTemplateCache(generation, null);
+        }
+
+        @Override
+        Cache<Template, RecordId> getTemplateCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+            return new CacheAccessTracker<>(delegate.getTemplateCache(generation, canReusePending),
                     templateAccessCount, templateMissCount);
         }
 
@@ -503,7 +597,12 @@ public abstract class WriterCacheManager {
         @NotNull
         @Override
         public Cache<String, RecordId> getNodeCache(int generation) {
-            return new CacheAccessTracker<>(delegate.getNodeCache(generation),
+            return getNodeCache(generation, null);
+        }
+
+        @Override
+        Cache<String, RecordId> getNodeCache(int generation, @Nullable Predicate<SegmentId> canReusePending) {
+            return new CacheAccessTracker<>(delegate.getNodeCache(generation, canReusePending),
                     nodeAccessCount, nodeMissCount);
         }
     }

@@ -103,6 +103,10 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
         }
     }
 
+    final boolean isEnabled() {
+        return !(this instanceof Empty<?>);
+    }
+
     private static class Empty<T> extends RecordCache<T> {
         @NotNull
         private final LongAdder missCount = new LongAdder();
@@ -142,6 +146,8 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
     }
 
     private static class Default<K> extends RecordCache<K> {
+        private final int capacity;
+
         @NotNull
         private final org.apache.jackrabbit.oak.cache.api.Cache<K, RecordId> cache;
 
@@ -151,12 +157,16 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
         private final LongAdder weight = new LongAdder();
         @NotNull
         private final LongAdder loadCount = new LongAdder();
+        @NotNull
+        private final LongAdder pendingHits = new LongAdder();
 
         @Override
         public @NotNull CacheStatsSnapshot getStats() {
+            // A newer pending-hit correction must not be applied to an older backing snapshot.
+            long pending = pendingHits.sum();
             CacheStatsSnapshot snapshot = cache.stats();
             // any addition to the cache counts as load by our definition
-            return new CacheStatsSnapshot(snapshot.hitCount(), snapshot.missCount(),
+            return new CacheStatsSnapshot(snapshot.hitCount() + pending, snapshot.missCount() - pending,
                     loadCount.sum(), 0, 0, snapshot.evictionCount());
         }
 
@@ -165,6 +175,7 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
         }
 
         Default(final int size, @NotNull final Weigher<K, RecordId> weigher) {
+            this.capacity = size;
             this.weigher = weigher;
             this.cache = CacheBuilder.<K, RecordId>newBuilder()
                     .asyncMaintenance(SegmentCacheMaintenance.isAsyncEnabled())
@@ -177,6 +188,21 @@ public abstract class RecordCache<K> implements Cache<K, RecordId> {
                         }
                     })
                     .build();
+        }
+
+        @Override
+        public int capacity() {
+            return capacity;
+        }
+
+        @Override
+        public int weigh(@NotNull K key, @NotNull RecordId value) {
+            return weigher.weigh(key, value);
+        }
+
+        @Override
+        public void pendingHit() {
+            pendingHits.increment();
         }
 
         @Override
