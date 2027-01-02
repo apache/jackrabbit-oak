@@ -778,14 +778,13 @@ public class CompositeNodeStoreTest {
 
             // TODO - copied from DocumentRdbFixture
 
-            private DataSource ds;
-
             @Override
             public NodeStoreRegistration create(final String name) {
 
                 return new NodeStoreRegistration() {
 
                     private DocumentNodeStore instance;
+                    private DataSource ds;
 
                     @Override
                     public NodeStore get() throws Exception {
